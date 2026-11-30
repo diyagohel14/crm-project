@@ -88,43 +88,66 @@ export function requireRole(allowedRoleIds) {
   };
 }
 
+/** Loads the caller's effective permissions (role grants overridden by user grants) onto req.user. */
+async function loadEffectivePermissions(req) {
+  const companyPool = await getCompanyPool(req.user.companyId);
+  const [rolePermissionsResult, userPermissionsResult] = await Promise.all([
+    companyPool.query(
+      `SELECT rp.is_allowed, p.permission_name, p.module_name
+         FROM role_permissions rp
+         JOIN permissions p ON p.permission_id = rp.permission_id
+        WHERE rp.role_id = $1 AND rp.company_id = $2
+          AND p.status = TRUE AND p.company_id = $2`,
+      [req.user.roleId, req.user.companyId]
+    ),
+    companyPool.query(
+      `SELECT up.is_allowed, p.permission_name, p.module_name
+         FROM user_permissions up
+         JOIN permissions p ON p.permission_id = up.permission_id
+        WHERE up.user_id = $1 AND up.company_id = $2
+          AND p.status = TRUE AND p.company_id = $2`,
+      [req.user.userId, req.user.companyId]
+    ),
+  ]);
+
+  const effectivePermissions = buildEffectivePermissionSummary(
+    rolePermissionsResult.rows,
+    userPermissionsResult.rows
+  );
+  req.user.permissions = effectivePermissions.permissions;
+  req.user.permissionSummary = effectivePermissions.summary;
+  return req.user.permissions;
+}
+
 export function requirePermission(permissionName) {
   return async (req, res, next) => {
     try {
-      const companyPool = await getCompanyPool(req.user.companyId);
-      const [rolePermissionsResult, userPermissionsResult] = await Promise.all([
-        companyPool.query(
-          `SELECT rp.is_allowed, p.permission_name, p.module_name
-             FROM role_permissions rp
-             JOIN permissions p ON p.permission_id = rp.permission_id
-            WHERE rp.role_id = $1 AND rp.company_id = $2
-              AND p.status = TRUE AND p.company_id = $2`,
-          [req.user.roleId, req.user.companyId]
-        ),
-        companyPool.query(
-          `SELECT up.is_allowed, p.permission_name, p.module_name
-             FROM user_permissions up
-             JOIN permissions p ON p.permission_id = up.permission_id
-            WHERE up.user_id = $1 AND up.company_id = $2
-              AND p.status = TRUE AND p.company_id = $2`,
-          [req.user.userId, req.user.companyId]
-        ),
-      ]);
-
-      const effectivePermissions = buildEffectivePermissionSummary(
-        rolePermissionsResult.rows,
-        userPermissionsResult.rows
-      );
-      req.user.permissions = effectivePermissions.permissions;
-      req.user.permissionSummary = effectivePermissions.summary;
-
-      if (!hasPermission(req.user.permissions, permissionName)) {
+      const permissions = await loadEffectivePermissions(req);
+      if (!hasPermission(permissions, permissionName)) {
         return res.status(403).json({ error: `Missing required permission: ${permissionName}` });
       }
 
       next();
     } catch (err) {
       console.error("[requirePermission]", err);
+      return res.status(500).json({ error: "Failed to load permissions" });
+    }
+  };
+}
+
+/** Passes when the caller holds AT LEAST ONE of the listed permissions. */
+export function requireAnyPermission(...permissionNames) {
+  if (!permissionNames.length) throw new Error("requireAnyPermission needs at least one permission name");
+  return async (req, res, next) => {
+    try {
+      const permissions = await loadEffectivePermissions(req);
+      if (!permissionNames.some((name) => hasPermission(permissions, name))) {
+        return res.status(403).json({ error: `Missing required permission: ${permissionNames.join(" or ")}` });
+      }
+
+      next();
+    } catch (err) {
+      console.error("[requireAnyPermission]", err);
       return res.status(500).json({ error: "Failed to load permissions" });
     }
   };

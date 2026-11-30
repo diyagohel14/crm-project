@@ -41,6 +41,27 @@ async function priceItems(client, itemsDetails, payload) {
 
 
 /// status update flow
+// A sales order may only point at a real quotation of the same company and customer.
+// Fills quotation_no from the quotation so the two never disagree.
+async function resolveQuotationLink(client, companyId, payload) {
+    if (payload.quotation_id === undefined || payload.quotation_id === null || payload.quotation_id === "") {
+        payload.quotation_id = null;
+        return null;
+    }
+    const quotationId = Number(payload.quotation_id);
+    if (!Number.isInteger(quotationId) || quotationId <= 0) return "quotation_id must be a positive integer";
+    const q = await client.query(
+        `SELECT quotation_id, quotation_no, party_id FROM tbl_quotation
+          WHERE quotation_id = $1 AND company_id = $2 AND is_deleted = FALSE`,
+        [quotationId, companyId]
+    );
+    if (q.rows.length === 0) return "quotation_id does not match an existing quotation";
+    if (Number(q.rows[0].party_id) !== Number(payload.party_id)) return "The quotation belongs to a different customer than this sales order";
+    payload.quotation_id = quotationId;
+    payload.quotation_no = q.rows[0].quotation_no;
+    return null;
+}
+
 const ALLOWED_STATUS_TRANSITIONS = {
     draft: ["approved", "cancelled", "rejected"],
 
@@ -138,6 +159,12 @@ export async function createSalesOrder(req, res) {
         const taxDetails = priced.taxDetails;
 
         await client.query('BEGIN');
+
+        const quotationProblem = await resolveQuotationLink(client, companyId, payload);
+        if (quotationProblem) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: quotationProblem });
+        }
 
         const seriesResult = await getNextSeries(companyPool, {
             documentTypeId: DOCUMENT_TYPES.SALES_ORDER,
@@ -295,6 +322,12 @@ export async function updateSalesOrder(req, res) {
         if (sales_order.status !== 'draft') {
             await client.query('ROLLBACK');
             return res.status(400).json({ success: false, message: `Sales Order cannot be updated because its status is '${sales_order.status}'` });
+        }
+
+        const quotationProblem = await resolveQuotationLink(client, companyId, payload);
+        if (quotationProblem) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: quotationProblem });
         }
 
         const updateSalesOrderSql = `UPDATE tbl_sales_order SET

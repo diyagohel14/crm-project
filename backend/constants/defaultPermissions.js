@@ -1,5 +1,7 @@
 // constants/defaultPermissions.js
 
+import { HR_PERMISSIONS } from "./hrPermissions.js";
+
 export const DEFAULT_PERMISSIONS = [
   { permissionName: "company:profile:update", moduleName: "Company" },  //1
   { permissionName: "users:view", moduleName: "Users" },  //2
@@ -291,60 +293,7 @@ export const DEFAULT_PERMISSIONS = [
   { permissionName: "equipment_log:create", moduleName: "Equipment" },  //252
   { permissionName: "equipment_log:update", moduleName: "Equipment" },  //253
   { permissionName: "equipment_log:delete", moduleName: "Equipment" },  //254
-  
-  { permissionName: "hrms_employee:view", moduleName: "HRMS" },
-  { permissionName: "hrms_employee:create", moduleName: "HRMS" },
-  { permissionName: "hrms_employee:update", moduleName: "HRMS" },
-  { permissionName: "hrms_employee:delete", moduleName: "HRMS" },
-  { permissionName: "hrms_employee:private:view", moduleName: "HRMS" },
-  { permissionName: "hrms_employee:private:update", moduleName: "HRMS" },
 
-  { permissionName: "hrms_attendance:view", moduleName: "HRMS" },
-  { permissionName: "hrms_attendance:create", moduleName: "HRMS" },
-  { permissionName: "hrms_attendance:correction:create", moduleName: "HRMS" },
-  { permissionName: "hrms_attendance:correction:approve", moduleName: "HRMS" },
-
-  { permissionName: "hrms_leave:view", moduleName: "HRMS" },
-  { permissionName: "hrms_leave:create", moduleName: "HRMS" },
-  { permissionName: "hrms_leave:update", moduleName: "HRMS" },
-  { permissionName: "hrms_leave:approve", moduleName: "HRMS" },
-
-  { permissionName: "hrms_payroll:view", moduleName: "HRMS" },
-  { permissionName: "hrms_payroll:create", moduleName: "HRMS" },
-  { permissionName: "hrms_payroll:update", moduleName: "HRMS" },
-  { permissionName: "hrms_payroll:approve", moduleName: "HRMS" },
-  { permissionName: "hrms_roster:view", moduleName: "HRMS" },
-  { permissionName: "hrms_roster:create", moduleName: "HRMS" },
-  { permissionName: "hrms_overtime:view", moduleName: "HRMS" },
-  { permissionName: "hrms_overtime:create", moduleName: "HRMS" },
-  { permissionName: "hrms_overtime:approve", moduleName: "HRMS" },
-  { permissionName: "hrms_leave_balance:view", moduleName: "HRMS" },
-  { permissionName: "hrms_leave_balance:update", moduleName: "HRMS" },
-  { permissionName: "hrms_document:view", moduleName: "HRMS" },
-  { permissionName: "hrms_document:create", moduleName: "HRMS" },
-  { permissionName: "hrms_document:delete", moduleName: "HRMS" },
-  { permissionName: "hrms_onboarding:view", moduleName: "HRMS" },
-  { permissionName: "hrms_onboarding:create", moduleName: "HRMS" },
-  { permissionName: "hrms_onboarding:update", moduleName: "HRMS" },
-  { permissionName: "hrms_analytics:view", moduleName: "HRMS" },
-  { permissionName: "hrms_payroll:payment:create", moduleName: "HRMS" },
-  { permissionName: "hrms_payroll:payment:reverse", moduleName: "HRMS" },
-  { permissionName: "hrms_project_assignment:view", moduleName: "HRMS" },
-  { permissionName: "hrms_project_assignment:create", moduleName: "HRMS" },
-  { permissionName: "hrms_project_assignment:update", moduleName: "HRMS" },
-  { permissionName: "hrms_project_timesheet:view", moduleName: "HRMS" },
-  { permissionName: "hrms_project_timesheet:create", moduleName: "HRMS" },
-  { permissionName: "hrms_project_timesheet:approve", moduleName: "HRMS" },
-  { permissionName: "hrms_employee_exit:view", moduleName: "HRMS" },
-  { permissionName: "hrms_employee_exit:create", moduleName: "HRMS" },
-  { permissionName: "hrms_employee_exit:approve", moduleName: "HRMS" },
-  { permissionName: "hrms_training:view", moduleName: "HRMS" },
-  { permissionName: "hrms_training:create", moduleName: "HRMS" },
-  { permissionName: "hrms_training:update", moduleName: "HRMS" },
-  { permissionName: "hrms_appraisal:view", moduleName: "HRMS" },
-  { permissionName: "hrms_appraisal:create", moduleName: "HRMS" },
-  { permissionName: "hrms_appraisal:update", moduleName: "HRMS" },
-  { permissionName: "hrms_appraisal:approve", moduleName: "HRMS" },
-
-
+  // HRMS (hr_* permissions) - single source of truth lives in hrPermissions.js
+  ...HR_PERMISSIONS,
 ];

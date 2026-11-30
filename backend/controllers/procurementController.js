@@ -239,7 +239,7 @@ export async function createGoodsReceipt(req, res) {
             const row = await client.query(
                 `INSERT INTO goods_receipt_items (grn_id, purchase_order_item_id, item_id, batch_id, quantity, unit_id, rate, user_id, company_id) 
                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-                [header.rows[0].grn_id, item.purchase_order_item_id || null, item.item_id, item.batch_id || null, quantity(item.quantity), item.unit_id || null, num(item.rate, null), userId, companyId]);
+                [header.rows[0].grn_id, item.purchase_order_item_id || null, item.item_id, item.batch_id || null, quantity(item.quantity), item.unit_id || null, num(item.rate ?? item.unit_rate, null), userId, companyId]);
             inserted.push(row.rows[0]);
         }
         await logAudit(client, {

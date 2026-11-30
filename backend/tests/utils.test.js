@@ -10,7 +10,10 @@ test("crypto encrypts and decrypts plaintext", () => {
   const payload = encrypt("company-password");
   assert.notEqual(payload, "company-password");
   assert.equal(decrypt(payload), "company-password");
-  assert.throws(() => decrypt(`${payload.slice(0, -1)}0`));
+  const last = payload.slice(-1);
+  const tampered = `${payload.slice(0, -1)}${last === "0" ? "1" : "0"}`;
+  assert.notEqual(tampered, payload);
+  assert.throws(() => decrypt(tampered));
 });
 
 test("getRequestInfo prefers the first forwarded IP and user agent", () => {

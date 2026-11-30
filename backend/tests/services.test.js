@@ -34,7 +34,7 @@ test("recalcProjectCost updates the category and project totals", async () => {
   assert.deepEqual(result, { category_actual: "125.50", project_actual_cost: "900.50" });
   assert.match(queries[0].sql, /FOR UPDATE/);
   assert.match(queries[1].sql, /tbl_project_manpower_log/);
-  assert.match(queries[1].sql, /hrms_project_timesheets/);
+  assert.match(queries[1].sql, /hr_timesheets/);
   assert.match(queries[2].sql, /ON CONFLICT/);
   assert.match(queries[3].sql, /tbl_project_costs/);
   assert.match(queries[4].sql, /UPDATE tbl_project/);

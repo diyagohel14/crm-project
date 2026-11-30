@@ -23,7 +23,8 @@ import enquiryRoutes from "./routes/enquiryRoutes.js";
 import crmRoutes from "./routes/crmRoutes.js";
 import manpowerRoutes from "./routes/manpowerRoutes.js";
 import equipmentRoutes from "./routes/equipmentRoutes.js";
-import hrmsRoutes from "./routes/hrmsRoutes.js";
+import hrRoutes from "./routes/hrRoutes.js";
+import { startHrScheduler } from "./services/hr/hrScheduler.js";
 import { getAppConfig } from "./utils/env.js";
 
 const config = getAppConfig();
@@ -66,9 +67,23 @@ app.use("/api/debit_note", debitNoteRoutes);
 app.use("/api/inventory", inventoryRoutes);
 app.use("/api/manpower", manpowerRoutes); // labour trades + project manpower cost logs
 app.use("/api/equipment", equipmentRoutes); // equipment register + project equipment cost logs
-app.use("/api/hrms", hrmsRoutes); // workforce management, attendance, leave and payroll
+app.use("/api/hrms", hrRoutes); // Teton HRMS: employees, attendance, leave, payroll - automated by the HR scheduler
 
 app.get("/health", (req, res) => res.json({ ok: true }));
 
+// Unknown routes and errors answer in JSON; stack traces and file paths never reach the client.
+app.use((req, res) => res.status(404).json({ success: false, error: "Route not found" }));
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  if (err?.type === "entity.parse.failed") return res.status(400).json({ success: false, error: "Request body is not valid JSON" });
+  if (err?.type === "entity.too.large") return res.status(413).json({ success: false, error: "Request body is too large" });
+  const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
+  if (status >= 500) console.error("[unhandled]", err);
+  res.status(status).json({ success: false, error: status >= 500 ? "Internal server error" : (err.message || "Request failed") });
+});
+
 const PORT = config.port;
-app.listen(PORT, () => console.log(`CRM API listening on port ${PORT}`));
+app.listen(PORT, () => {
+  console.log(`CRM API listening on port ${PORT}`);
+  startHrScheduler(); // daily HR automation (attendance, leave accrual, payroll...); HR_SCHEDULER=off disables
+});

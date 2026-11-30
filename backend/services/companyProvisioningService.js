@@ -23,6 +23,7 @@ import { getCompanyPool, evictCompanyPool } from "../config/companyPoolManager.j
 import { DEFAULT_PERMISSIONS } from "../constants/defaultPermissions.js";
 import { DEFAULT_DOCUMENT_TYPES, DOCUMENT_SERIES } from "../constants/documentTypes.js";
 import { buildInitialFinancialYearPayload } from "../utils/financialYear.js";
+import { ensureHrModule } from "./hr/hrSetupService.js";
 
 
 async function ensurePermissionRecord(pool, companyId, permissionName, moduleName, userId) {
@@ -51,18 +52,15 @@ const { Pool, Client } = pg;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL_PATH = path.join(__dirname, "..", "sql", "02_company_db_schema.sql");
-const HRMS_WORKFLOWS_MIGRATION_PATH = path.join(__dirname, "..", "sql", "migrations", "005_hrms_workflows.sql");
-const HRMS_PROJECT_PERMISSION_MIGRATION_PATH = path.join(__dirname, "..", "sql", "migrations", "006_hrms_project_assignment_update_permission.sql");
+const HRMS_MIGRATION_PATH = path.join(__dirname, "..", "sql", "migrations", "008_hrms_v2.sql");
+const HRMS_ATTENDANCE_MIGRATION_PATH = path.join(__dirname, "..", "sql", "migrations", "009_manual_project_attendance.sql");
 
 function loadCompanySchemaSql() {
   return fs.readFileSync(SCHEMA_SQL_PATH, "utf8");
 }
 
-function loadHrmsWorkflowsMigrationSql() {
-  return [
-    fs.readFileSync(HRMS_WORKFLOWS_MIGRATION_PATH, "utf8"),
-    fs.readFileSync(HRMS_PROJECT_PERMISSION_MIGRATION_PATH, "utf8"),
-  ].join("\n");
+function loadHrmsMigrationSql() {
+  return `${fs.readFileSync(HRMS_MIGRATION_PATH, "utf8")}\n${fs.readFileSync(HRMS_ATTENDANCE_MIGRATION_PATH, "utf8")}`;
 }
 
 /**
@@ -250,7 +248,11 @@ export async function registerCompanyWithSuperAdmin(input) {
         `INSERT INTO tbl_company_bank_detail (company_profile_id, company_id) VALUES ($1,$2)`,
         [company_profile_id, companyId]
       )
-      await schemaPool.query(loadHrmsWorkflowsMigrationSql());
+
+      // ---- 4d. HRMS: hr_* tables, then settings, default leave types, salary
+      //          components, statutory rules and Super Admin permissions ----
+      await schemaPool.query(loadHrmsMigrationSql());
+      await ensureHrModule(schemaPool, companyId);
 
       // ---- 4c. Register the login-routing row in the Admin DB ----
       // NOTE: no password stored here - the real password check happens

@@ -5,8 +5,7 @@ import {
     viewBatchList, createBatch, updateBatch, deleteBatch,
     getStockSummary, getStockLedger,
     getStockTransfers, createStockTransfer, deleteStockTransfer, changeStockTransferStatus,
-    getStockAdjustments, createStockAdjustment, deleteStockAdjustment, changeStockAdjustmentStatus,
-    // getStockIns, createStockIn, deleteStockIn, changeStockInStatus
+    getStockAdjustments, createStockAdjustment, deleteStockAdjustment, changeStockAdjustmentStatus
 } from "../controllers/inventoryController.js";
 import { requireAuth, requirePermission } from "../middleware/authMiddleware.js";
 
@@ -44,12 +43,6 @@ router.delete("/adjustment/:adjustmentId", requireAuth, requirePermission("stock
 router.post("/adjustment/:adjustmentId/:status", requireAuth, requirePermission("stock_adjustment:approve"), changeStockAdjustmentStatus);  //181
 
 
-// Stock In (opening balance / direct receipt not tied to a GRN)
-// router.get("/stock-in", requireAuth, /*requirePermission("stock_in:view"),*/ getStockIns);
-// router.get("/stock-in/:stockInId", requireAuth, /*requirePermission("stock_in:view"),*/ getStockIns);
-// router.post("/stock-in", requireAuth, /*requirePermission("stock_in:create"),*/ createStockIn);
-// router.delete("/stock-in/:stockInId", requireAuth, /*requirePermission("stock_in:delete"),*/ deleteStockIn);
-// router.post("/stock-in/:stockInId/:status", requireAuth, /*requirePermission("stock_in:approve"),*/ changeStockInStatus);
  
 
 export default router;

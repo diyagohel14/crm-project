@@ -46,7 +46,7 @@ export async function recalcProjectCost(client, { projectId, companyId, category
                    SELECT total_cost FROM tbl_project_manpower_log
                     WHERE project_id = $1 AND company_id = $2 AND is_deleted = FALSE
                    UNION ALL
-                   SELECT total_cost FROM hrms_project_timesheets
+                   SELECT total_cost FROM hr_timesheets
                     WHERE project_id = $1 AND company_id = $2 AND status = 'approved'
                  ) AS project_labour_costs`
             : `SELECT COALESCE(SUM(total_cost), 0) AS total FROM ${table}

@@ -111,3 +111,9 @@ test("requireRole allows configured roles and rejects others", () => {
   requireRole([1])(allowedRequest, response, next);
   assert.equal(response.statusCode, 403);
 });
+
+test("requireAnyPermission needs at least one permission name", async () => {
+  const { requireAnyPermission } = await import("../middleware/authMiddleware.js");
+  assert.throws(() => requireAnyPermission(), /at least one permission/);
+  assert.equal(typeof requireAnyPermission("hr_employee:view", "hr_self:access"), "function");
+});
