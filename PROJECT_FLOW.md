@@ -19,10 +19,11 @@ A Node.js/Express API for a multi-tenant CRM and MEP project ERP. The repository
 - `/api/admin`: platform admins, subscription plans and company provisioning
 - `/api/auth`: tenant login, profile, users, roles and permissions
 - `/api/master`, `/api/party`, `/api/items`: company setup, customers/vendors and item masters
-<!-- - `/api/crm`, `/api/lead`, `/api/enquiry`: CRM masters, leads, activities, follow-ups and RFQs -->
+- `/api/crm`, `/api/lead`, `/api/enquiry`: CRM masters, leads, activities, follow-ups and RFQs
 - `/api/quotation`, `/api/sales_order`, `/api/project`: sales conversion and project delivery controls
 - `/api/procurement`, `/api/purchase_order`, `/api/purchase_invoice`: purchasing and receiving
 - `/api/inventory`, `/api/manpower`, `/api/equipment`: stores, site labour and equipment costing
+- `/api/hrms`: automated HRMS (employees, attendance, leave, payroll, exits); see `backend/HRMS.md`
 - `/api/proforma`, `/api/delivery_challan`, `/api/invoice`, `/api/credit_note`, `/api/debit_note`: billing and adjustments
 - `/health`: process health check
 
@@ -36,6 +37,8 @@ New tenants receive the current full schema automatically. For existing tenant d
 backend/sql/migrations/001_crm_pipeline.sql
 backend/sql/migrations/002_manpower_equipment.sql
 ```
+
+HRMS upgrades use `npm run hrms:migrate` (see `backend/HRMS.md`); it applies `008_hrms_v2.sql` and, with `--drop-legacy`, `007_drop_legacy_hrms.sql`.
 
 The CRM migration adds leads, enquiries, activities and enquiry documents. The manpower/equipment migration adds registers and project usage logs. Back up each tenant database before applying migrations.
 

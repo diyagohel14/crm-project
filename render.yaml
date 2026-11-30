@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: crm-project-api
+    runtime: node
+    rootDir: backend
+    buildCommand: npm ci && npm run build
+    startCommand: node dist/index.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SESSION_SECRET
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: APP_ENCRYPTION_KEY
+        sync: false
+      - key: ADMIN_DB_HOST
+        sync: false
+      - key: ADMIN_DB_NAME
+        sync: false
+      - key: ADMIN_DB_USER
+        sync: false
+      - key: ADMIN_DB_PASSWORD
+        sync: false
+      - key: PG_MAINTENANCE_HOST
+        sync: false
+      - key: PG_MAINTENANCE_USER
+        sync: false
+      - key: PG_MAINTENANCE_PASSWORD
+        sync: false
