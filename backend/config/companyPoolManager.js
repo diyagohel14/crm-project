@@ -9,8 +9,16 @@
 import pg from "pg";
 import { adminPool } from "./adminDb.js";
 import { decrypt } from "../utils/crypto.js";
+import { getAppConfig } from "../utils/env.js";
 
 const { Pool } = pg;
+const config = getAppConfig();
+
+/** SSL for a tenant DB: same as the admin DB, and always on for Neon hosts. */
+function sslFor(host) {
+  if (config.dbSsl) return config.dbSsl;
+  return typeof host === "string" && host.endsWith(".neon.tech") ? { rejectUnauthorized: true } : false;
+}
 
 /** company_id -> pg.Pool */
 const poolCache = new Map();
@@ -39,8 +47,8 @@ export async function getCompanyPool(companyId) {
     throw new Error(`Company ${companyId} is not active (status=${company.status})`);
   }
 
-  if (poolCache.has(companyId)) {
-    return poolCache.get(companyId);
+  if (poolCache.has(Number(companyId))) {
+    return poolCache.get(Number(companyId));
   }
 
   const pool = new Pool({
@@ -49,22 +57,25 @@ export async function getCompanyPool(companyId) {
     database: company.db_name,
     user: decrypt(company.db_username),
     password: decrypt(company.db_password),
+    ssl: sslFor(company.db_host),
     max: 5,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 15000,
   });
 
   pool.on("error", (err) => {
     console.error(`[companyPool:${companyId}] Unexpected error on idle client`, err);
   });
 
-  poolCache.set(companyId, pool);
+  poolCache.set(Number(companyId), pool);
   return pool;
 }
 
 /** Call this if a company's credentials change or it's suspended, so stale pools aren't reused. */
 export async function evictCompanyPool(companyId) {
-  const pool = poolCache.get(companyId);
+  const pool = poolCache.get(Number(companyId));
   if (pool) {
     await pool.end();
-    poolCache.delete(companyId);
+    poolCache.delete(Number(companyId));
   }
 }

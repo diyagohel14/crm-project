@@ -47,3 +47,15 @@ test('validatePercentage enforces 0 to 100 range', () => {
   assert.throws(() => validatePercentage(101), /between 0 and 100/i);
   assert.throws(() => validatePercentage(-1), /between 0 and 100/i);
 });
+
+test('validateProjectPayload treats blank optional ids, amounts and dates as not provided', () => {
+  const payload = validateProjectPayload({
+    project_name: 'Plant', party_id: 4,
+    sales_order_id: '', quotation_id: '  ', project_manager_id: '', currency_id: '',
+    contract_value: '', start_date: '', actual_end_date: '',
+  });
+  for (const key of ['sales_order_id', 'quotation_id', 'project_manager_id', 'currency_id', 'contract_value', 'start_date', 'actual_end_date']) {
+    assert.equal(payload[key], null, key);
+  }
+  assert.equal(validateProjectPayload({ project_name: 'Plant', party_id: 4, sales_order_id: '7' }).sales_order_id, 7);
+});

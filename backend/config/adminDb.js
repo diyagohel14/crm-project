@@ -17,7 +17,10 @@ export const adminPool = new Pool({
   database: config.adminDb.name,
   user: config.adminDb.user,
   password: config.adminDb.password,
+  ssl: config.dbSsl, // Neon / hosted Postgres needs SSL; local Postgres stays plain
   max: 10,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 15000, // Neon free tier can take a few seconds to wake up
 });
 
 adminPool.on("error", (err) => {

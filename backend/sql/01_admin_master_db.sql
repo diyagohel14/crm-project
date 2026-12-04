@@ -91,6 +91,21 @@ CREATE TABLE
     );
 
 -- ---------------------------------------------------------------------
+-- Table 5: active authentication sessions (sliding idle timeout)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    session_id UUID PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    company_id INTEGER,
+    token_type VARCHAR(20) NOT NULL CHECK (token_type IN ('company', 'admin')),
+    last_activity TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_last_activity
+    ON auth_sessions (last_activity);
+
+-- ---------------------------------------------------------------------
 -- Indexes
 -- ---------------------------------------------------------------------
 CREATE INDEX IF NOT EXISTS idx_companies_status ON companies (status);

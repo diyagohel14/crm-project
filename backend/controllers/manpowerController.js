@@ -9,7 +9,7 @@ import { getCompanyPool } from "../config/companyPoolManager.js";
 import { getRequestInfo } from "../utils/crypto.js";
 import { logAudit } from "../services/authService.js";
 import { computeManpowerCost, recalcProjectCost } from "../services/costingService.js";
-import { cleanText, httpError, isValidDateOnly, parsePaging, sendError } from "../services/crmService.js";
+import { cleanText, httpError, isValidDateOnly, parsePaging, sendError, toDateOnly } from "../services/crmService.js";
 
 /////////////////////////// Labour trade master /////////////////////////////
 
@@ -231,7 +231,7 @@ export async function updateManpowerLog(req, res) {
             rate_per_hour: payload.rate_per_hour ?? before.rate_per_hour,
             ot_rate_per_hour: payload.ot_rate_per_hour ?? before.ot_rate_per_hour,
         };
-        validateManpowerPayload({ ...merged, log_date: before.log_date.toISOString?.().slice(0, 10) ?? before.log_date, trade_id: before.trade_id });
+        validateManpowerPayload({ ...merged, log_date: toDateOnly(before.log_date), trade_id: before.trade_id });
         const { otRate, totalCost } = computeManpowerCost(merged);
 
         const result = await client.query(

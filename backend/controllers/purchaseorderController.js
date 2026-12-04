@@ -350,7 +350,7 @@ export async function updatePurchaseOrder(req, res) {
             RETURNING *`;
 
         for (const it of priced.items) {
-            if (it.purchase_order_item_id && existingItemIds.includes(it.purchase_order_item_id)) {
+            if (it.purchase_order_item_id && existingItemIds.includes(Number(it.purchase_order_item_id))) {
                 const params = [
                     it.item_id, it.description, it.quantity, it.hsn_code, it.unit_id, it.unit_rate,
                     it.total_rate, it.discount_percent, it.discount_flat, it.tax_percent, it.tax_amount,

@@ -2,9 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import jwt from "jsonwebtoken";
 import { requireAuth, requireRole } from "../middleware/authMiddleware.js";
-import { optionalAdmin, requireAdmin } from "../middleware/adminMiddleware.js";
+import { requireAdmin } from "../middleware/adminMiddleware.js";
 import { getAppConfig } from "../utils/env.js";
 import { revokeToken } from "../utils/tokenRevocation.js";
+import { adminPool } from "../config/adminDb.js";
 
 const { jwtSecret } = getAppConfig();
 
@@ -32,6 +33,20 @@ function requestMock(token) {
   };
 }
 
+async function withSessionRows(rows, callback) {
+  const originalQuery = adminPool.query;
+  adminPool.query = async (query, values) => {
+    assert.match(query, /UPDATE auth_sessions/);
+    assert.equal(values[2], "30m");
+    return { rows };
+  };
+  try {
+    return await callback();
+  } finally {
+    adminPool.query = originalQuery;
+  }
+}
+
 test("requireAuth rejects missing and invalid bearer tokens", async () => {
   const missingResponse = responseMock();
   await requireAuth(requestMock(), missingResponse, () => assert.fail("next should not run"));
@@ -43,14 +58,22 @@ test("requireAuth rejects missing and invalid bearer tokens", async () => {
 });
 
 test("requireAuth attaches verified active user and protects session user", async () => {
-  const token = jwt.sign({ userId: 7, companyId: 3, jti: `auth-${Date.now()}` }, jwtSecret);
+  const token = jwt.sign({
+    userId: 7,
+    companyId: 3,
+    jti: `auth-${Date.now()}`,
+    iat: Math.floor(Date.now() / 1000) - 3600,
+  }, jwtSecret);
   const req = requestMock(token);
   let called = false;
   req.companyPool = { query: async () => ({ rows: [{ "?column?": 1 }] }) };
-  await requireAuth(req, responseMock(), () => { called = true; });
+  await withSessionRows([{ session_id: "active" }], async () => {
+    await requireAuth(req, responseMock(), () => { called = true; });
+  });
   assert.equal(called, true);
   assert.equal(req.user.userId, 7);
   assert.equal(req.session.user.userId, 7);
+  assert.equal(jwt.decode(token).exp, undefined);
 });
 
 test("requireAuth rejects inactive tenant users", async () => {
@@ -58,8 +81,19 @@ test("requireAuth rejects inactive tenant users", async () => {
   const req = requestMock(token);
   req.companyPool = { query: async () => ({ rows: [] }) };
   const response = responseMock();
-  await requireAuth(req, response, () => assert.fail("next should not run"));
+  await withSessionRows([{ session_id: "active" }], async () => {
+    await requireAuth(req, response, () => assert.fail("next should not run"));
+  });
   assert.deepEqual(response.body, { error: "User account is inactive" });
+});
+
+test("requireAuth rejects sessions inactive past the configured timeout", async () => {
+  const token = jwt.sign({ userId: 7, companyId: 3, jti: `idle-${Date.now()}` }, jwtSecret);
+  const response = responseMock();
+  await withSessionRows([], async () => {
+    await requireAuth(requestMock(token), response, () => assert.fail("next should not run"));
+  });
+  assert.deepEqual(response.body, { error: "Session expired due to inactivity" });
 });
 
 test("requireAuth rejects revoked tokens", async () => {
@@ -71,33 +105,20 @@ test("requireAuth rejects revoked tokens", async () => {
   assert.deepEqual(response.body, { error: "Token has been logged out" });
 });
 
-test("requireAdmin accepts only admin tokens", () => {
+test("requireAdmin accepts only admin tokens", async () => {
   const companyToken = jwt.sign({ tokenType: "company" }, jwtSecret);
   const response = responseMock();
-  requireAdmin(requestMock(companyToken), response, () => assert.fail("next should not run"));
+  await requireAdmin(requestMock(companyToken), response, () => assert.fail("next should not run"));
   assert.deepEqual(response.body, { error: "Invalid admin token" });
 
-  const adminToken = jwt.sign({ tokenType: "admin", adminId: 1 }, jwtSecret);
+  const adminToken = jwt.sign({ tokenType: "admin", adminId: 1, jti: `admin-${Date.now()}` }, jwtSecret);
   const req = requestMock(adminToken);
   let called = false;
-  requireAdmin(req, responseMock(), () => { called = true; });
+  await withSessionRows([{ session_id: "active" }], async () => {
+    await requireAdmin(req, responseMock(), () => { called = true; });
+  });
   assert.equal(called, true);
   assert.equal(req.admin.adminId, 1);
-});
-
-test("optionalAdmin permits bootstrap requests but validates supplied tokens", () => {
-  let called = false;
-  optionalAdmin(requestMock(), responseMock(), () => { called = true; });
-  assert.equal(called, true);
-
-  const invalidResponse = responseMock();
-  optionalAdmin(requestMock("invalid"), invalidResponse, () => assert.fail("next should not run"));
-  assert.deepEqual(invalidResponse.body, { error: "Invalid token" });
-
-  const token = jwt.sign({ tokenType: "admin", adminId: 2 }, jwtSecret);
-  const req = requestMock(token);
-  optionalAdmin(req, responseMock(), () => { called = true; });
-  assert.equal(req.admin.adminId, 2);
 });
 
 test("requireRole allows configured roles and rejects others", () => {

@@ -4,6 +4,12 @@ import { getCompanyPool } from "../config/companyPoolManager.js";
 import { getNextSeries } from "./seriesService.js";
 import { DOCUMENT_TYPES } from "../constants/documentTypes.js";
 
+/** Blank form fields arrive as ""; PostgreSQL rejects "" for INTEGER / DECIMAL columns. */
+function blankToNull(value) {
+    if (value === undefined || value === null) return null;
+    return typeof value === "string" && value.trim() === "" ? null : value;
+}
+
 function normalizePartyType(partyType) {
     return String(partyType ?? "").trim().toUpperCase();
 }
@@ -47,7 +53,8 @@ export async function addParty(partyData, companyId, userId, financialYearId, op
             documentTypeId,
             companyId,
             userId,
-            financialYearId
+            financialYearId,
+            client, // inside the caller's transaction: a rollback must not use up a party code
         });
 
         const insertPartyQuery = `INSERT INTO tbl_party
@@ -65,9 +72,9 @@ export async function addParty(partyData, companyId, userId, financialYearId, op
             partyData.pan_no ?? null,
             partyData.website ?? null,
             partyData.notes,
-            partyData.opening_balance ?? 0,
+            blankToNull(partyData.opening_balance) ?? 0,
             partyData.authorized_signature ?? null,
-            partyData.currency_id,
+            blankToNull(partyData.currency_id),
             financialYearId,
             companyId,
             userId,
@@ -94,9 +101,9 @@ export async function addParty(partyData, companyId, userId, financialYearId, op
                     address.phone ?? address.addr_phone ?? null,
                     address.address_line1 ?? null,
                     address.address_line2 ?? null,
-                    address.city_id ?? null,
-                    address.state_id ?? null,
-                    address.country_id ?? null,
+                    blankToNull(address.city_id),
+                    blankToNull(address.state_id),
+                    blankToNull(address.country_id),
                     address.pincode ?? null,
                     companyId,
                     userId
@@ -174,9 +181,9 @@ export async function UpdateParty(partyId, partyData, companyId, userId, financi
             partyData.pan_no ?? null,
             partyData.website ?? null,
             partyData.notes,
-            partyData.opening_balance ?? 0,
+            blankToNull(partyData.opening_balance) ?? 0,
             partyData.authorized_signature ?? null,
-            partyData.currency_id,
+            blankToNull(partyData.currency_id),
             partyId,
             companyId
         ];
@@ -303,9 +310,9 @@ async function updatePartyAddresses(client, partyId, companyId, userId, addresse
                     address.phone ?? address.addr_phone ?? null,
                     address.address_line1 ?? null,
                     address.address_line2 ?? null,
-                    address.city_id ?? null,
-                    address.state_id ?? null,
-                    address.country_id ?? null,
+                    blankToNull(address.city_id),
+                    blankToNull(address.state_id),
+                    blankToNull(address.country_id),
                     address.pincode ?? null,
                     address.address_id,
                     partyId,
@@ -331,9 +338,9 @@ async function updatePartyAddresses(client, partyId, companyId, userId, addresse
                     address.phone ?? address.addr_phone ?? null,
                     address.address_line1 ?? null,
                     address.address_line2 ?? null,
-                    address.city_id ?? null,
-                    address.state_id ?? null,
-                    address.country_id ?? null,
+                    blankToNull(address.city_id),
+                    blankToNull(address.state_id),
+                    blankToNull(address.country_id),
                     address.pincode ?? null,
                     companyId,
                     userId

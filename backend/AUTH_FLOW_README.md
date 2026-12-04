@@ -68,10 +68,11 @@ physical database) is dropped/rolled back — see the `rollback()` function.
    for that company (`config/companyPoolManager.js`).
 3. Query that company's own `users` table by email, and `bcrypt.compare()`
    the password against the hash stored there.
-4. On success: update `last_login`, write an `audit_logs` row, and return a
-   compact signed JWT access token containing only identity claims:
+4. On success: update `last_login`, write an `audit_logs` row, create an
+   `auth_sessions` row in the Admin DB, and return a compact signed JWT
+   containing only identity claims:
    ```js
-   { userId, companyId, roleId, sub, iat, exp }
+   { userId, companyId, roleId, sub, iat, jti }
    ```
    The full user details are returned separately for the frontend. Permissions
    are loaded from the company database when a protected permission route is
@@ -84,7 +85,11 @@ physical database) is dropped/rolled back — see the `rollback()` function.
 `middleware/authMiddleware.js`:
 
 - `requireAuth` — validates the `Authorization: Bearer <token>` header and
-   exposes the claims as `req.user`.
+   exposes the claims as `req.user`. Each authenticated request updates
+   `auth_sessions.last_activity`; the session expires after the configured
+   `JWT_IDLE_TIMEOUT` with no authenticated requests. Tokens have no fixed
+   lifetime, so active users are not logged out just because time passed.
+- `requireAdmin` applies the same idle timeout to admin sessions.
 - `attachCompanyPool` — looks up `req.user.companyId` and attaches
   `req.companyPool`, so route handlers can just do
   `req.companyPool.query(...)` without re-deriving anything.
@@ -112,7 +117,10 @@ cp .env.example .env    # fill in real values
 ```
 
 1. Create the admin database and run `sql/01_admin_master_db.sql` against it
-   (via pgAdmin4, as your README already describes).
+   (via pgAdmin4, as your README already describes). Re-run this idempotent
+   script after updating the backend to create the `auth_sessions` table.
+   Set `JWT_IDLE_TIMEOUT30m` in `.env` to log a session out after five minutes
+   without an authenticated API request.
 2. Make sure the Postgres user in `.env` (`PG_MAINTENANCE_USER`) has
    `CREATEDB` privilege — it's the one that runs `CREATE DATABASE` for
    every new company. In pgAdmin4: right-click the role → Properties →
@@ -129,9 +137,8 @@ cp .env.example .env    # fill in real values
 - **Email verification / OTP** — your schema already has
   `otp_verification` and `password_reset_tokens` tables ready; this code
   doesn't wire them up yet since you didn't ask for that flow specifically.
-- **Token revocation** — logout revokes the current token in the process
-   memory. For multiple backend instances, move this revocation store to a
-   shared Redis or database store.
+- **Token revocation** — logout removes the current session from the shared
+   Admin DB, so it is revoked across backend instances.
 - **Multiple app server instances**: because `companyPoolManager.js`
   caches pools in an in-process `Map`, if you run more than one Node
   process you'll get one pool-per-process per company, which is fine —

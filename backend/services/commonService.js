@@ -18,7 +18,7 @@ export async function deleteModule(client, table, table_id, id, whereData = {}, 
         paramIndex++;
     }
 
-    let whereQuery = `${table_id} = $1`;
+    let whereQuery = `${table_id} = $1 AND is_deleted = FALSE`; // an already-deleted row counts as not found
     for (const [column, value] of Object.entries(whereData)) {
         whereQuery += ` AND ${column} = $${paramIndex}`;
         values.push(value);

@@ -1,6 +1,7 @@
 // index.js
 import express from "express";
 import session from "express-session";
+import { createCorsMiddleware } from "./middleware/cors.js";
 import adminRoutes from "./routes/adminRoutes.js";
 import authRoutes from "./routes/authRoutes.js";
 import masterRoutes from "./routes/masterRoutes.js";
@@ -30,6 +31,7 @@ import { getAppConfig } from "./utils/env.js";
 const config = getAppConfig();
 const app = express();
 
+app.use(createCorsMiddleware());
 app.use(express.json());
 
 app.use(

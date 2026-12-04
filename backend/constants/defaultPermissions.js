@@ -295,5 +295,5 @@ export const DEFAULT_PERMISSIONS = [
   { permissionName: "equipment_log:delete", moduleName: "Equipment" },  //254
 
   // HRMS (hr_* permissions) - single source of truth lives in hrPermissions.js
-  ...HR_PERMISSIONS,
+  ...HR_PERMISSIONS,  //total hr permission :43
 ];

@@ -24,6 +24,7 @@ import { DEFAULT_PERMISSIONS } from "../constants/defaultPermissions.js";
 import { DEFAULT_DOCUMENT_TYPES, DOCUMENT_SERIES } from "../constants/documentTypes.js";
 import { buildInitialFinancialYearPayload } from "../utils/financialYear.js";
 import { ensureHrModule } from "./hr/hrSetupService.js";
+import { getAppConfig } from "../utils/env.js";
 
 
 async function ensurePermissionRecord(pool, companyId, permissionName, moduleName, userId) {
@@ -87,10 +88,13 @@ export async function registerCompanyWithSuperAdmin(input) {
   // DB server the new company database will live on. In a single-server
   // setup this is the same host/port as the admin DB and your maintenance
   // creds. For a sharded/multi-server setup, choose the target host here.
-  const dbHost = process.env.PG_MAINTENANCE_HOST;
-  const dbPort = Number(process.env.PG_MAINTENANCE_PORT);
-  const dbUser = process.env.PG_MAINTENANCE_USER;
-  const dbPassword = process.env.PG_MAINTENANCE_PASSWORD;
+  // Comes from DATABASE_URL (Neon) or the PG_MAINTENANCE_* env vars - see utils/env.js.
+  const { maintenanceDb, dbSsl } = getAppConfig();
+  const dbHost = maintenanceDb.host;
+  const dbPort = maintenanceDb.port;
+  const dbUser = maintenanceDb.user;
+  const dbPassword = maintenanceDb.password;
+  const maintenanceDbName = maintenanceDb.database;
 
   let companyId = null;
   let physicalDbCreated = false;
@@ -127,7 +131,8 @@ export async function registerCompanyWithSuperAdmin(input) {
       port: dbPort,
       user: dbUser,
       password: dbPassword,
-      database: "postgres", // connect to the default maintenance DB to run CREATE DATABASE
+      database: maintenanceDbName, // any existing DB works for running CREATE DATABASE
+      ssl: dbSsl,
     });
     await maintenanceClient.connect();
     try {
@@ -138,7 +143,7 @@ export async function registerCompanyWithSuperAdmin(input) {
     }
 
     // ---- 3. Run the full company schema against the new database ----
-    const schemaPool = new Pool({ host: dbHost, port: dbPort, user: dbUser, password: dbPassword, database: dbName });
+    const schemaPool = new Pool({ host: dbHost, port: dbPort, user: dbUser, password: dbPassword, database: dbName, ssl: dbSsl });
     try {
       // node-pg's simple query protocol runs a whole multi-statement
       // script fine as long as there are no bind parameters.
@@ -274,12 +279,12 @@ export async function registerCompanyWithSuperAdmin(input) {
     }
   } catch (err) {
     // ---- Rollback whatever partially succeeded ----
-    await rollback({ companyId, dbName, physicalDbCreated, dbHost, dbPort, dbUser, dbPassword });
+    await rollback({ companyId, dbName, physicalDbCreated, dbHost, dbPort, dbUser, dbPassword, maintenanceDbName, dbSsl });
     throw err;
   }
 }
 
-async function rollback({ companyId, dbName, physicalDbCreated, dbHost, dbPort, dbUser, dbPassword }) {
+async function rollback({ companyId, dbName, physicalDbCreated, dbHost, dbPort, dbUser, dbPassword, maintenanceDbName, dbSsl }) {
   console.error(`[provisioning] Rolling back failed company setup (company_id=${companyId ?? "n/a"})`);
 
   if (companyId) {
@@ -289,7 +294,7 @@ async function rollback({ companyId, dbName, physicalDbCreated, dbHost, dbPort, 
   }
 
   if (physicalDbCreated && dbName) {
-    const maintenanceClient = new Client({ host: dbHost, port: dbPort, user: dbUser, password: dbPassword, database: "postgres" });
+    const maintenanceClient = new Client({ host: dbHost, port: dbPort, user: dbUser, password: dbPassword, database: maintenanceDbName, ssl: dbSsl });
     try {
       await maintenanceClient.connect();
       // terminate any lingering connections before dropping

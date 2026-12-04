@@ -66,6 +66,17 @@ export function validateProjectPayload(payload = {}, { requireProjectName = true
     const source = payload && typeof payload === "object" && !Array.isArray(payload) ? { ...payload } : {};
     const validated = { ...source };
 
+    // Optional id / numeric / date fields arrive as "" when a form field is left blank.
+    // PostgreSQL rejects "" for INTEGER, NUMERIC and DATE columns, so treat blank as "not provided".
+    const optionalNullableFields = [
+        "quotation_id", "sales_order_id", "project_manager_id", "project_engineer_id", "currency_id",
+        "contract_value", "estimated_cost", "actual_cost", "progress_percent",
+        "customer_po_date", "start_date", "planned_end_date", "actual_end_date",
+    ];
+    for (const key of optionalNullableFields) {
+        if (typeof validated[key] === "string" && validated[key].trim() === "") validated[key] = null;
+    }
+
     if (requireProjectName) {
         const projectName = String(validated.project_name ?? "").trim();
         if (!projectName) {
@@ -295,29 +306,34 @@ export async function createProject(req, res) {
         });
         const projectCode = seriesResult.series;
 
-        const soRes = await client.query(
-            `SELECT * FROM tbl_sales_order WHERE sales_order_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
-            [payload.sales_order_id, companyId]
-        );
-        if (soRes.rows.length === 0) {
-            await client.query("ROLLBACK");
-            return res.status(404).json({ success: false, message: "Sales Order not found" });
-        }
-        const salesOrder = soRes.rows[0];
-
-        if (salesOrder.project_id) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({ success: false, message: "A project already exists for this Sales Order", project_id: salesOrder.project_id });
-        }
-        if (!["approved", "confirmed"].includes(String(salesOrder.status || "").toLowerCase())) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({ success: false, message: `Sales Order must be approved/confirmed before creating a project (current status: '${salesOrder.status}')` });
-        }
-
-        if (payload.quotation_id !== undefined && payload.quotation_id !== null && String(payload.quotation_id).trim() !== "") {
-            if(payload.quotation_id !== soRes.rows[0].quotation_id){
+        if (payload.sales_order_id !== undefined && payload.sales_order_id !== null && String(payload.sales_order_id).trim() !== "") {
+            const soRes = await client.query(
+                `SELECT * FROM tbl_sales_order WHERE sales_order_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+                [payload.sales_order_id, companyId]
+            );
+            if (soRes.rows.length === 0) {
                 await client.query("ROLLBACK");
-                return res.status(400).json({ success: false, message: `Selected Quotation are not match with SalesOrder's Quotation` })
+                return res.status(404).json({ success: false, message: "Sales Order not found" });
+            }
+            const salesOrder = soRes.rows[0];
+
+            if (salesOrder.project_id) {
+                await client.query("ROLLBACK");
+                return res.status(400).json({ success: false, message: "A project already exists for this Sales Order", project_id: salesOrder.project_id });
+            }
+            if (!["approved", "confirmed"].includes(String(salesOrder.status || "").toLowerCase())) {
+                await client.query("ROLLBACK");
+                return res.status(400).json({ success: false, message: `Sales Order must be approved/confirmed before creating a project (current status: '${salesOrder.status}')` });
+            }
+
+            if (payload.quotation_id !== undefined && payload.quotation_id !== null) {
+                if (Number(payload.quotation_id) !== Number(salesOrder.quotation_id)) {
+                    await client.query("ROLLBACK");
+                    return res.status(400).json({ success: false, message: "Selected Quotation does not match the Sales Order's Quotation" });
+                }
+            } else if (salesOrder.quotation_id) {
+                // Project created from a Sales Order inherits that order's quotation.
+                payload.quotation_id = salesOrder.quotation_id;
             }
         }
 
@@ -559,7 +575,7 @@ export async function updateProject(req, res) {
         await client.query("BEGIN");
 
         const existing = await client.query(
-            `SELECT project_id, status FROM tbl_project WHERE project_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            `SELECT project_id, status, sales_order_id FROM tbl_project WHERE project_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
             [validatedProjectId, companyId]
         );
         if (existing.rows.length === 0) {
@@ -571,12 +587,51 @@ export async function updateProject(req, res) {
             return res.status(400).json({ success: false, message: `Project cannot be updated because its status is '${existing.rows[0].status}'` });
         }
 
+        // Re-linking the Sales Order: validate the new one like createProject does and
+        // keep tbl_sales_order.project_id in sync, so the old order is freed again.
+        const oldSalesOrderId = existing.rows[0].sales_order_id ?? null;
+        const newSalesOrderId = payload.sales_order_id ?? null;
+        if (Number(oldSalesOrderId) !== Number(newSalesOrderId)) {
+            if (newSalesOrderId !== null) {
+                const soRes = await client.query(
+                    `SELECT sales_order_id, status, project_id FROM tbl_sales_order WHERE sales_order_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+                    [newSalesOrderId, companyId]
+                );
+                if (soRes.rows.length === 0) {
+                    await client.query("ROLLBACK");
+                    return res.status(404).json({ success: false, message: "Sales Order not found" });
+                }
+                const salesOrder = soRes.rows[0];
+                if (salesOrder.project_id && Number(salesOrder.project_id) !== validatedProjectId) {
+                    await client.query("ROLLBACK");
+                    return res.status(400).json({ success: false, message: "A project already exists for this Sales Order", project_id: salesOrder.project_id });
+                }
+                if (!["approved", "confirmed"].includes(String(salesOrder.status || "").toLowerCase())) {
+                    await client.query("ROLLBACK");
+                    return res.status(400).json({ success: false, message: `Sales Order must be approved/confirmed before linking it to a project (current status: '${salesOrder.status}')` });
+                }
+            }
+            if (oldSalesOrderId !== null) {
+                await client.query(
+                    `UPDATE tbl_sales_order SET project_id = NULL WHERE sales_order_id = $1 AND company_id = $2 AND project_id = $3`,
+                    [oldSalesOrderId, companyId, validatedProjectId]
+                );
+            }
+            if (newSalesOrderId !== null) {
+                await client.query(
+                    `UPDATE tbl_sales_order SET project_id = $1 WHERE sales_order_id = $2 AND company_id = $3`,
+                    [validatedProjectId, newSalesOrderId, companyId]
+                );
+            }
+        }
+
         const updateSql = `UPDATE tbl_project SET
             project_name = $1, party_id = $2, quotation_id = $3, sales_order_id = $4,
             contract_no = $5, customer_po_no = $6, customer_po_date = $7, project_type = $8,
             project_location = $9, site_address = $10, project_manager_id = $11, project_engineer_id = $12,
             start_date = $13, planned_end_date = $14, actual_end_date = $15, currency_id = $16,
-            contract_value = $17, estimated_cost = $18, actual_cost = $19, progress_percent = $20,
+            contract_value = $17, estimated_cost = $18,
+            actual_cost = COALESCE($19, actual_cost), progress_percent = COALESCE($20, progress_percent),
             description = $21, terms_conditions = $22, notes = $23, updated_at = CURRENT_TIMESTAMP
             WHERE project_id = $24 AND company_id = $25 AND is_deleted = FALSE
             RETURNING *`;
@@ -600,8 +655,9 @@ export async function updateProject(req, res) {
             payload.currency_id ?? null,
             payload.contract_value ?? 0,
             payload.estimated_cost ?? 0,
-            payload.actual_cost ?? 0,
-            payload.progress_percent ?? 0,
+            // actual_cost is rolled up by costing and progress by DPRs: keep them when omitted.
+            payload.actual_cost ?? null,
+            payload.progress_percent ?? null,
             payload.description || null,
             payload.terms_conditions || null,
             payload.notes || null,
@@ -633,7 +689,8 @@ export async function updateProject(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[updateProject]", err);
-        return res.status(500).json({ success: false, error: "Failed to Update Project", details: err.message });
+        const status = err.status || 500;
+        return res.status(status).json({ success: false, error: status === 400 ? err.message : "Failed to Update Project", details: err.message });
 
     } finally {
         client.release();
@@ -662,6 +719,11 @@ export async function deleteProject(req, res) {
         await deleteModule(client, "tbl_project_tasks", "project_id", validatedProjectId, { company_id: companyId });
         await deleteModule(client, "tbl_project_sites", "project_id", validatedProjectId, { company_id: companyId });
         await deleteModule(client, "tbl_project_documents", "project_id", validatedProjectId, { company_id: companyId });
+        // Free the originating Sales Order so a new project can be created from it.
+        await client.query(
+            `UPDATE tbl_sales_order SET project_id = NULL WHERE project_id = $1 AND company_id = $2`,
+            [validatedProjectId, companyId]
+        );
 
         await logAudit(client, {
             module_name: "Project",

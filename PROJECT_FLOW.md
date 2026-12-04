@@ -6,7 +6,7 @@ A Node.js/Express API for a multi-tenant CRM and MEP project ERP. The repository
 
 ## Main workflow
 
-1. **Platform setup:** Create the admin database using `backend/sql/01_admin_master_db.sql`. Configure the backend environment, then bootstrap the first platform admin at `POST /api/admin/register`. Unauthenticated registration is allowed only while no admin exists; later registrations require an admin bearer token.
+1. **Platform setup:** Create the admin database using `backend/sql/01_admin_master_db.sql`. Configure the backend environment, then register a platform admin at `POST /api/admin/register` (body: `full_name`, `email`, `password`).
 2. **Company provisioning:** A platform admin signs in at `POST /api/admin/login`, then provisions a tenant through `POST /api/admin/companies`. The service creates the company's database, applies `backend/sql/02_company_db_schema.sql`, seeds the Super Admin role, permissions and financial year, creates the tenant owner, and activates the company.
 3. **Tenant login:** A company user signs in at `POST /api/auth/login`. The shared `global_users` table maps the email to a company; the password is checked against that company's `users` table. The API returns a bearer JWT. Protected routes enforce tenant permissions.
 4. **CRM to order:** Create a lead, track activities and follow-ups, then convert a qualified lead into a customer. Create an enquiry/RFQ for that customer, attach tender documents and activities, prepare and link a quotation, then create a sales order when the quotation is accepted.
@@ -27,7 +27,7 @@ A Node.js/Express API for a multi-tenant CRM and MEP project ERP. The repository
 - `/api/proforma`, `/api/delivery_challan`, `/api/invoice`, `/api/credit_note`, `/api/debit_note`: billing and adjustments
 - `/health`: process health check
 
-Routes require a company JWT and their matching permission unless the endpoint is a public login/bootstrap endpoint. Permissions are seeded for new companies; give sub-user roles only the permissions their jobs require.
+Routes require a company JWT and their matching permission unless the endpoint is a public login/register endpoint. Permissions are seeded for new companies; give sub-user roles only the permissions their jobs require.
 
 ## Database changes
 

@@ -4,6 +4,7 @@ import { buildEffectivePermissionSummary, hasPermission } from "../services/perm
 import jwt from "jsonwebtoken";
 import { getAppConfig } from "../utils/env.js";
 import { isTokenRevoked } from "../utils/tokenRevocation.js";
+import { touchAuthSession } from "../services/authSessionService.js";
 
 const config = getAppConfig();
 
@@ -33,13 +34,30 @@ export async function requireAuth(req, res, next) {
   }
 
   try {
+    if (!await touchAuthSession(req.user.jti, "company")) {
+      return res.status(401).json({ error: "Session expired due to inactivity" });
+    }
+  } catch (err) {
+    console.error("[requireAuth] failed to verify active session", err);
+    return res.status(503).json({ error: "Unable to verify login session" });
+  }
+
+  try {
     const companyPool = req.companyPool ?? await getCompanyPool(req.user.companyId);
     const userResult = await companyPool.query(
-      "SELECT 1 FROM users WHERE user_id = $1 AND company_id = $2 AND status = 'active' AND is_deleted = FALSE",
+      "SELECT role_id FROM users WHERE user_id = $1 AND company_id = $2 AND status = 'active' AND is_deleted = FALSE",
       [req.user.userId, req.user.companyId]
     );
     if (!userResult.rows.length) return res.status(401).json({ error: "User account is inactive" });
+    // Tokens no longer expire, so take the role from the database: a role change
+    // must apply on the next request, not at the next login.
+    const currentRoleId = userResult.rows[0].role_id;
+    if (currentRoleId !== undefined && currentRoleId !== null) req.user.roleId = currentRoleId;
   } catch (err) {
+    // A suspended or deleted company is a logout, not an outage.
+    if (/has been deleted|not active|No company found/i.test(err?.message || "")) {
+      return res.status(401).json({ error: "Company account is not active" });
+    }
     console.error("[requireAuth] failed to verify tenant user status", err);
     return res.status(503).json({ error: "Unable to verify user account status" });
   }

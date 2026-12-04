@@ -6,7 +6,7 @@ import { getCompanyPool, evictCompanyPool } from "../config/companyPoolManager.j
 import { buildCompanyDbName, quoteIdent } from "../utils/dbIdentifier.js";
 import { getAppConfig } from "../utils/env.js";
 import { randomUUID } from "node:crypto";
-import { revokeToken } from "../utils/tokenRevocation.js";
+import { createAuthSession, endAuthSession, endCompanySessions } from "../services/authSessionService.js";
 import { getRequestInfo } from "../utils/crypto.js";
 import jwt from "jsonwebtoken";
 import pg from "pg";
@@ -31,32 +31,17 @@ export async function registerAdmin(req, res) {
 
   try {
     const hashedPassword = await hashPassword(password);
-    const client = await adminPool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["admin:bootstrap"]);
-      const existingAdmins = await client.query("SELECT EXISTS (SELECT 1 FROM admins) AS has_admins");
-      if (existingAdmins.rows[0].has_admins && !req.admin) {
-        await client.query("ROLLBACK");
-        return res.status(403).json({ error: "An admin token is required to register another admin" });
-      }
-
-      const result = await client.query(
-        `INSERT INTO admins (full_name, email, password_hash)
-         VALUES ($1, $2, $3)
-         RETURNING admin_id, full_name, email, status, created_at`,
+    const result = await adminPool.query(
+      `INSERT INTO admins (full_name, email, password_hash)
+       VALUES ($1, $2, $3)
+       RETURNING admin_id, full_name, email, status, created_at`,
       [full_name, email, hashedPassword]
-      );
-      await client.query("COMMIT");
-      return res.status(201).json({ message: "Admin registered successfully", admin: result.rows[0] });
-    } catch (err) {
-      await client.query("ROLLBACK").catch(() => {});
-      throw err;
-    } finally {
-      client.release();
-    }
-
+    );
+    return res.status(201).json({ message: "Admin registered successfully", admin: result.rows[0] });
   } catch (err) {
+    if (err.code === "23505") {
+      return res.status(409).json({ error: "Email is already registered" });
+    }
     console.error("[registerAdmin]", err);
     return res.status(500).json({ error: "Failed to register admin", detail: err.message });
   }
@@ -71,7 +56,7 @@ export async function loginAdmin(req, res) {
 
   try {
     const result = await adminPool.query(
-      `SELECT * FROM admins WHERE email = $1`,
+      `SELECT * FROM admins WHERE email = $1 AND status = 'active'`,
       [email]
     );
     const admin = result.rows[0];
@@ -112,6 +97,7 @@ export async function loginAdmin(req, res) {
       return res.status(401).json({ error: "Invalid Password" });
     }
 
+    const sessionId = randomUUID();
     const token = jwt.sign(
       {
         tokenType: "admin",
@@ -119,8 +105,15 @@ export async function loginAdmin(req, res) {
         email: admin.email,
       },
       config.jwtSecret,
-      { expiresIn: "7d", jwtid: randomUUID() }
+      { jwtid: sessionId }
     );
+
+    await createAuthSession({
+      sessionId,
+      userId: admin.admin_id,
+      companyId: null,
+      tokenType: "admin",
+    });
 
     const update = await adminPool.query(
       `UPDATE admins SET last_login = now() WHERE admin_id = $1`,
@@ -154,7 +147,7 @@ export async function loginAdmin(req, res) {
 }
 
 export async function logoutAdmin(req, res) {
-  revokeToken(req.admin.jti, req.admin.exp);
+  await endAuthSession(req.admin.jti, "admin");
   return res.json({ message: "Logged out" });
 }
 
@@ -335,6 +328,7 @@ export async function deleteCompany(req, res) {
     }
 
     await evictCompanyPool(companyId).catch(() => { });
+    await endCompanySessions(Number(companyId));
     await adminPool.query(`UPDATE global_users SET is_deleted = TRUE, status = 'inactive' WHERE company_id = $1`, [companyId]);
     await adminPool.query(`UPDATE companies SET is_deleted = TRUE, status = 'inactive', updated_at = NOW() WHERE company_id = $1`, [companyId]);
 
@@ -354,10 +348,7 @@ export async function deleteCompany(req, res) {
  * against a single misclick destroying a tenant's data.
  */
 export async function hardDeleteCompany(req, res) {
-  const dbHost = process.env.PG_MAINTENANCE_HOST;
-  const dbPort = Number(process.env.PG_MAINTENANCE_PORT);
-  const dbUser = process.env.PG_MAINTENANCE_USER;
-  const dbPassword = process.env.PG_MAINTENANCE_PASSWORD;
+  const { maintenanceDb, dbSsl } = getAppConfig();
 
   try {
     const { companyId } = req.params;
@@ -383,7 +374,7 @@ export async function hardDeleteCompany(req, res) {
 
     const dbName = company.db_name;
     if (dbName) {
-      const maintenanceClient = new Client({ host: dbHost, port: dbPort, user: dbUser, password: dbPassword, database: "postgres" });
+      const maintenanceClient = new Client({ host: maintenanceDb.host, port: maintenanceDb.port, user: maintenanceDb.user, password: maintenanceDb.password, database: maintenanceDb.database, ssl: dbSsl });
       try {
         await maintenanceClient.connect();
         // terminate any lingering connections before dropping
@@ -411,10 +402,21 @@ export async function hardDeleteCompany(req, res) {
 export async function changeStatus(req, res) {
   try {
     const { companyId, status } = req.params;
+    if (!["active", "inactive", "suspended"].includes(status)) {
+      return res.status(400).json({ error: "status must be one of: active, inactive, suspended" });
+    }
     const result = await adminPool.query(
-      `UPDATE companies SET status = $1 WHERE company_id = $2 RETURNING *`,
+      `UPDATE companies SET status = $1, updated_at = NOW() WHERE company_id = $2 AND is_deleted = FALSE RETURNING *`,
       [status, companyId]
     );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Company not found" });
+    }
+    if (status !== "active") {
+      // Sign out the company's users and drop the cached pool right away.
+      await endCompanySessions(Number(companyId));
+      await evictCompanyPool(companyId).catch(() => { });
+    }
 
     return res.status(200).json({ message: "Company status updated successfully", company: result.rows[0] });
 

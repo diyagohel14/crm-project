@@ -11,7 +11,7 @@ import { getRequestInfo } from "../utils/crypto.js";
 import { logAudit } from "../services/authService.js";
 import { deleteModule } from "../services/commonService.js";
 import { computeEquipmentCost, recalcProjectCost } from "../services/costingService.js";
-import { buildSetClause, cleanText, httpError, isValidDateOnly, parsePaging, pickFields, sendError } from "../services/crmService.js";
+import { buildSetClause, cleanText, httpError, isValidDateOnly, parsePaging, pickFields, sendError, toDateOnly } from "../services/crmService.js";
 
 const EQUIPMENT_TYPES = [
     "crane", "welding_machine", "generator", "compressor", "lifting_equipment",
@@ -355,7 +355,7 @@ export async function updateEquipmentLog(req, res) {
         const merged = {
             equipment_id: payload.equipment_id ?? before.equipment_id,
             site_id: payload.site_id ?? before.site_id,
-            log_date: payload.log_date ?? before.log_date?.toISOString?.().slice(0, 10) ?? before.log_date,
+            log_date: payload.log_date ?? toDateOnly(before.log_date),
             hours_used: payload.hours_used ?? before.hours_used,
             rate_per_hour: payload.rate_per_hour ?? before.rate_per_hour,
             fuel_cost: payload.fuel_cost ?? before.fuel_cost,

@@ -150,7 +150,7 @@ export async function createPurchaseInvoice(req, res) {
             invoiceNo,
             payload.pi_date,
             payload.party_id,
-            payload.invoice_date,
+            payload.invoice_date || null,
             payload.due_date || null,
             payload.po_no || null,
             payload.po_date || null,
@@ -298,7 +298,7 @@ export async function updatePurchaseInvoice(req, res) {
         const invoiceParams = [
             payload.pi_date || null,
             payload.party_id,
-            payload.invoice_date,
+            payload.invoice_date || null,
             payload.due_date || null,
             payload.po_no || null,
             payload.po_date || null,
@@ -352,7 +352,7 @@ export async function updatePurchaseInvoice(req, res) {
             RETURNING *`;
 
         for (const it of priced.items) {
-            if (it.purchase_invoice_item_id && existingItemIds.includes(it.purchase_invoice_item_id)) {
+            if (it.purchase_invoice_item_id && existingItemIds.includes(Number(it.purchase_invoice_item_id))) {
                 const params = [
                     it.item_id, it.description, it.quantity, it.hsn_code, it.unit_id, it.unit_rate,
                     it.total_rate, it.discount_percent, it.discount_flat, it.tax_percent, it.tax_amount,

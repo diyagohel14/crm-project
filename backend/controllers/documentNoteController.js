@@ -388,7 +388,7 @@ export function createDocumentNoteController({
             const note = await loadNote(client, noteId, companyId, true);
             if (!note) { await client.query("ROLLBACK"); return res.status(404).json({ error: `${label} not found` }); }
             if (note.status !== "draft") throw badRequest(`${label} can only be deleted while in draft status`);
-            const result = await client.query(`UPDATE ${table} SET is_deleted=TRUE, updated_at=CURRENT_TIMESTAMP WHERE ${noteIdColumn}=$1 AND company_id=$2`, [noteId, companyId]);
+            const result = await client.query(`UPDATE ${table} SET is_deleted=TRUE, updated_at=CURRENT_TIMESTAMP WHERE ${noteIdColumn}=$1 AND company_id=$2 RETURNING *`, [noteId, companyId]);
             await client.query(`UPDATE ${itemTable} SET is_deleted=TRUE WHERE ${noteIdColumn}=$1 AND company_id=$2`, [noteId, companyId]);
             await client.query(`UPDATE ${taxTable} SET is_deleted=TRUE WHERE ${noteIdColumn}=$1`, [noteId]);
            

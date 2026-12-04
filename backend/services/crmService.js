@@ -202,3 +202,14 @@ export function parsePaging(query, { defaultLimit = 200, maxLimit = 1000 } = {})
     const offset = Math.max(parseInt(query.offset, 10) || 0, 0);
     return { limit, offset };
 }
+
+/**
+ * A pg DATE value as YYYY-MM-DD. pg parses DATE to local midnight, so
+ * toISOString() would shift it to the previous day on servers east of UTC (IST).
+ */
+export function toDateOnly(v) {
+    if (!(v instanceof Date)) return v;
+    if (Number.isNaN(v.getTime())) return null;
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`;
+}

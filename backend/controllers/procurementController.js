@@ -305,7 +305,7 @@ export async function approveGoodsReceipt(req, res) {
                 `SELECT gi.purchase_order_item_id, COALESCE(SUM(gi.quantity), 0) AS quantity
                  FROM goods_receipt_items gi
                  JOIN goods_receipts g ON g.grn_id = gi.grn_id
-                 WHERE gi.purchase_order_item_id = ANY($1::int[]) AND g.status = 'approved'
+                 WHERE gi.purchase_order_item_id = ANY($1::int[]) AND g.status = 'approved' AND g.is_deleted = FALSE
                  AND gi.is_deleted = FALSE GROUP BY gi.purchase_order_item_id`,
                 [purchaseOrderItemIds]
             );
@@ -320,7 +320,7 @@ export async function approveGoodsReceipt(req, res) {
                 await client.query(`INSERT INTO stock_ledger (item_id, warehouse_id, batch_id, txn_date, txn_type, txn_source, source_id, source_item_id, quantity, unit_id, rate, remarks, user_id, company_id) VALUES ($1,$2,$3,$4,'IN','GRN',$5,$6,$7,$8,$9,$10,$11,$12)`, [item.item_id, grn.rows[0].warehouse_id, item.batch_id, grn.rows[0].grn_date, grn.rows[0].grn_id, item.grn_item_id, item.quantity, item.unit_id, item.rate, grn.rows[0].notes, userId, companyId]);
             }
             const updated = await client.query(`UPDATE goods_receipts SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE grn_id = $1 RETURNING *`, [req.params.grnId]);
-            await client.query(`UPDATE tbl_purchase_orders SET status = CASE WHEN EXISTS (SELECT 1 FROM tbl_purchase_order_items poi WHERE poi.purchase_order_id = $1 AND poi.is_deleted = FALSE AND (SELECT COALESCE(SUM(gri.quantity), 0) FROM goods_receipt_items gri JOIN goods_receipts gr ON gr.grn_id = gri.grn_id WHERE gri.purchase_order_item_id = poi.purchase_order_item_id AND gr.status = 'approved') < poi.quantity) THEN 'partially_received' ELSE 'received' END, updated_at = CURRENT_TIMESTAMP WHERE purchase_order_id = $1`, [grn.rows[0].purchase_order_id]);
+            await client.query(`UPDATE tbl_purchase_orders SET status = CASE WHEN EXISTS (SELECT 1 FROM tbl_purchase_order_items poi WHERE poi.purchase_order_id = $1 AND poi.is_deleted = FALSE AND (SELECT COALESCE(SUM(gri.quantity), 0) FROM goods_receipt_items gri JOIN goods_receipts gr ON gr.grn_id = gri.grn_id WHERE gri.purchase_order_item_id = poi.purchase_order_item_id AND gr.status = 'approved' AND gr.is_deleted = FALSE AND gri.is_deleted = FALSE) < poi.quantity) THEN 'partially_received' ELSE 'received' END, updated_at = CURRENT_TIMESTAMP WHERE purchase_order_id = $1`, [grn.rows[0].purchase_order_id]);
             await logAudit(client, {
                 module_name: "Goods Receipt",
                 page_name: "Approve Goods Receipt",

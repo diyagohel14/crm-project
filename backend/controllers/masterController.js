@@ -4,6 +4,12 @@ import { logAudit } from "../services/authService.js";
 import { getRequestInfo } from "../utils/crypto.js";
 import { resolveFinancialYearPayload } from "../utils/financialYear.js";
 
+/** Blank form fields arrive as ""; PostgreSQL rejects "" for INTEGER columns and it collides on UNIQUE ones. */
+function blankToNull(value) {
+    if (value === undefined || value === null) return null;
+    return typeof value === "string" && value.trim() === "" ? null : value;
+}
+
 ///////////////////Country Master Start///////////////////////////
 export async function viewCountryList(req, res) {
     const { companyId } = req.user;
@@ -70,6 +76,7 @@ export async function createCountry(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[createCountry]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create Country", details: err.message });
     } finally {
         client.release();
@@ -137,6 +144,7 @@ export async function updateCountry(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[updateCountry]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update Country", details: err.message });
     }
     finally {
@@ -245,6 +253,7 @@ export async function createState(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[createState]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create State", details: err.message });
     }
     finally {
@@ -313,6 +322,7 @@ export async function updateState(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[updateState]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update State", details: err.message });
     }
     finally {
@@ -421,6 +431,7 @@ export async function createCity(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[createCity]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create City", details: err.message });
     }
     finally {
@@ -489,6 +500,7 @@ export async function updateCity(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[updateCity]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update City", details: err.message });
     }
     finally {
@@ -597,6 +609,7 @@ export async function createCurrency(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[createCurrency]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create Currency", details: err.message });
     }
     finally {
@@ -665,6 +678,7 @@ export async function updateCurrency(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[updateCurrency]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update Currency", details: err.message });
     }
     finally {
@@ -773,6 +787,7 @@ export async function createTaxTypes(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[createTaxTypes]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create TaxTypes", details: err.message });
     }
     finally {
@@ -841,6 +856,7 @@ export async function updateTaxTypes(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[updateTaxTypes]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update TaxTypes", details: err.message });
     }
     finally {
@@ -949,6 +965,7 @@ export async function createUnits(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[createUnits]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create Units", details: err.message });
     }
     finally {
@@ -1017,6 +1034,7 @@ export async function updateUnits(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[updateUnits]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update Units", details: err.message });
     }
     finally {
@@ -1096,17 +1114,18 @@ export async function createFinancialYear(req, res) {
     const financialYearPayload = resolveFinancialYearPayload(req.body);
     try {
         await client.query("BEGIN");
+        // Clear the current year first: idx_one_current_fy allows only one is_current row,
+        // so inserting the new current year before this would violate it.
+        if (financialYearPayload.is_current) {
+            await client.query(
+                `UPDATE financial_years SET is_current=FALSE, status=CASE WHEN status='active' THEN 'closed' ELSE status END WHERE is_deleted=FALSE`
+            );
+        }
+
         const result = await client.query(
             `INSERT INTO financial_years(fy_name, start_date, end_date, is_current, status, user_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
             [financialYearPayload.fy_name, financialYearPayload.start_date, financialYearPayload.end_date, financialYearPayload.is_current, financialYearPayload.status, userId]
         );
-
-        if (financialYearPayload.is_current) {
-            await client.query(
-                `UPDATE financial_years SET is_current=FALSE, status=CASE WHEN status='active' THEN 'closed' ELSE status END WHERE is_deleted=FALSE AND financial_year_id <> $1`,
-                [result.rows[0].financial_year_id]
-            );
-        }
 
         if (result.rows.length !== 0) {
             await logAudit(client, {
@@ -1130,6 +1149,7 @@ export async function createFinancialYear(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[createFinancialYear]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create Financial Year", details: err.message });
     }
     finally {
@@ -1158,13 +1178,21 @@ export async function viewFinancialYear(req, res) {
 
 export async function updateFinancialYear(req, res) {
     const { financialYearId } = req.params;
-    const { companyId } = req.user;
+    const { companyId, userId, roleId } = req.user;
     const companyPool = await getCompanyPool(companyId);
     const client = await companyPool.connect();
     const { ipAddress, deviceInfo } = getRequestInfo(req);
     const financialYearPayload = resolveFinancialYearPayload(req.body);
     try {
         await client.query("BEGIN");
+        // Clear the other current year first (idx_one_current_fy allows only one).
+        if (financialYearPayload.is_current) {
+            await client.query(
+                `UPDATE financial_years SET is_current=FALSE, status=CASE WHEN status='active' THEN 'closed' ELSE status END WHERE is_deleted=FALSE AND financial_year_id <> $1`,
+                [financialYearId]
+            );
+        }
+
         const result = await client.query(
             `UPDATE financial_years SET fy_name=$1, start_date=$2, end_date=$3, is_current=$4, status=$5 WHERE financial_year_id=$6 AND is_deleted=FALSE RETURNING *`,
             [financialYearPayload.fy_name, financialYearPayload.start_date, financialYearPayload.end_date, financialYearPayload.is_current, financialYearPayload.status, financialYearId]
@@ -1173,13 +1201,6 @@ export async function updateFinancialYear(req, res) {
         if (result.rows.length === 0) {
             await client.query("ROLLBACK");
             return res.status(404).json({ error: "Financial Year not found" });
-        }
-
-        if (financialYearPayload.is_current) {
-            await client.query(
-                `UPDATE financial_years SET is_current=FALSE, status=CASE WHEN status='active' THEN 'closed' ELSE status END WHERE is_deleted=FALSE AND financial_year_id <> $1`,
-                [result.rows[0].financial_year_id]
-            );
         }
 
         if (result.rows.length !== 0) {
@@ -1204,6 +1225,7 @@ export async function updateFinancialYear(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[updateFinancialYear]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update Financial Year", details: err.message });
     }
     finally {
@@ -1213,7 +1235,7 @@ export async function updateFinancialYear(req, res) {
 
 export async function deleteFinancialYear(req, res) {
     const { financialYearId } = req.params;
-    const { companyId } = req.user;
+    const { companyId, userId, roleId } = req.user;
     const companyPool = await getCompanyPool(companyId);
     const client = await companyPool.connect();
     const { ipAddress, deviceInfo } = getRequestInfo(req);
@@ -1277,7 +1299,7 @@ export async function viewPaymentTermsList(req, res) {
 }
 
 export async function createPaymentTerms(req, res) {
-    const { term_name, days, status } = req.body;
+    const { term_name, days, description, status } = req.body;
     const { companyId, userId, roleId } = req.user;
     const companyPool = await getCompanyPool(companyId);
     const client = await companyPool.connect();
@@ -1285,8 +1307,8 @@ export async function createPaymentTerms(req, res) {
     try {
         await client.query("BEGIN");
         const result = await client.query(
-            `INSERT INTO payment_terms(term_name, days, status, company_id, user_id) VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-            [term_name, days, status, companyId, userId]
+            `INSERT INTO payment_terms(term_name, days, description, status, company_id, user_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+            [term_name, blankToNull(days), description, status, companyId, userId]
         );
 
         await logAudit(client, {
@@ -1310,6 +1332,7 @@ export async function createPaymentTerms(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[createPaymentTerms]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create PaymentTerms", details: err.message });
     }
     finally {
@@ -1338,7 +1361,7 @@ export async function viewPaymentTerms(req, res) {
 }
 
 export async function updatePaymentTerms(req, res) {
-    const { term_name, days, status } = req.body;
+    const { term_name, days, description, status } = req.body;
     const { paymentTermId } = req.params;
     const { companyId, userId, roleId } = req.user;
     const companyPool = await getCompanyPool(companyId);
@@ -1347,8 +1370,8 @@ export async function updatePaymentTerms(req, res) {
     try {
         await client.query("BEGIN");
         const result = await client.query(
-            `UPDATE payment_terms SET term_name=$1, days=$2, status=$3 WHERE payment_term_id=$4 and is_deleted=FALSE RETURNING *`,
-            [term_name, days, status, paymentTermId]
+            `UPDATE payment_terms SET term_name=$1, days=$2, description=$3, status=$4 WHERE payment_term_id=$5 and is_deleted=FALSE RETURNING *`,
+            [term_name, blankToNull(days), description, status, paymentTermId]
         );
 
         if (result.rows.length === 0) {
@@ -1377,6 +1400,7 @@ export async function updatePaymentTerms(req, res) {
     } catch (err) {
         await client.query("ROLLBACK").catch(() => { });
         console.error("[updatePaymentTerms]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update PaymentTerms", details: err.message });
     }
     finally {
@@ -1405,7 +1429,7 @@ export async function deletePaymentTerms(req, res) {
         await logAudit(client, {
             module_name: "PaymentTerms Master",
             page_name: "PaymentTerms Deleted",
-            table_name: "currency_mst",
+            table_name: "payment_terms",
             table_id: result.rows[0].payment_term_id,
             action_type: "DELETE",
             action_description: "PaymentTerms Deleted Successfully",
@@ -1473,6 +1497,7 @@ export async function createBank(req, res) {
         return res.status(201).json({ message: "Bank Created Successfully", bank: result.rows[0] });
     } catch (err) {
         console.error("[createBank]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create Bank", details: err.message });
     }
 }
@@ -1512,6 +1537,7 @@ export async function updateBank(req, res) {
         return res.status(200).json({ message: "Bank Updated Successfully", bank: result.rows[0] });
     } catch (err) {
         console.error("[updateBank]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update Bank", details: err.message });
     }
 }
@@ -1555,14 +1581,14 @@ export async function viewCrDrReasonList(req, res) {
 }
 
 export async function createCrDrReason(req, res) {
-    const { form_type, reason_name } = req.body; // form_type: 'credit' | 'debit'
+    const { form_type, reason_name, description } = req.body; // form_type: 'credit' | 'debit'
     const { companyId, userId, roleId } = req.user;
     const companyPool = await getCompanyPool(companyId);
     const { ipAddress, deviceInfo } = getRequestInfo(req);
     try {
         const result = await companyPool.query(
-            `INSERT INTO cr_dr_reason_mst(form_type, reason_name, user_id, company_id) VALUES ($1, $2, $3, $4) RETURNING *`,
-            [form_type, reason_name, userId, companyId]
+            `INSERT INTO cr_dr_reason_mst(form_type, reason_name, description, user_id, company_id) VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+            [form_type, reason_name, description, userId, companyId]
         );
         await logAudit(companyPool, {
             module_name: "CrDrReason Master", page_name: "CrDrReason Create", table_name: "cr_dr_reason_mst",
@@ -1573,6 +1599,7 @@ export async function createCrDrReason(req, res) {
         return res.status(201).json({ message: "CrDrReason Created Successfully", reason: result.rows[0] });
     } catch (err) {
         console.error("[createCrDrReason]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create CrDrReason", details: err.message });
     }
 }
@@ -1592,15 +1619,15 @@ export async function viewCrDrReason(req, res) {
 }
 
 export async function updateCrDrReason(req, res) {
-    const { form_type, reason_name, status } = req.body;
+    const { form_type, reason_name, description, status } = req.body;
     const { reasonId } = req.params;
     const { companyId, userId, roleId } = req.user;
     const companyPool = await getCompanyPool(companyId);
     const { ipAddress, deviceInfo } = getRequestInfo(req);
     try {
         const result = await companyPool.query(
-            `UPDATE cr_dr_reason_mst SET form_type=$2, reason_name=$3, status=$4 WHERE company_id=$1 AND reason_id=$5 and is_deleted=FALSE RETURNING *`,
-            [companyId, form_type, reason_name, status, reasonId]
+            `UPDATE cr_dr_reason_mst SET form_type=$2, reason_name=$3, description=$4, status=$5 WHERE company_id=$1 AND reason_id=$6 and is_deleted=FALSE RETURNING *`,
+            [companyId, form_type, reason_name, description, status, reasonId]
         );
         if (result.rows.length === 0) return res.status(404).json({ error: "Reason not found" });
         await logAudit(companyPool, {
@@ -1612,6 +1639,7 @@ export async function updateCrDrReason(req, res) {
         return res.status(200).json({ message: "CrDrReason Updated Successfully", reason: result.rows[0] });
     } catch (err) {
         console.error("[updateCrDrReason]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update CrDrReason", details: err.message });
     }
 }
@@ -1674,6 +1702,7 @@ export async function createChartOfAccounts(req, res) {
         return res.status(201).json({ message: "Account Created Successfully", account: result.rows[0] });
     } catch (err) {
         console.error("[createChartOfAccounts]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create Account", details: err.message });
     }
 }
@@ -1718,6 +1747,7 @@ export async function updateChartOfAccounts(req, res) {
         return res.status(200).json({ message: "Account Updated Successfully", account: result.rows[0] });
     } catch (err) {
         console.error("[updateChartOfAccounts]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update Account", details: err.message });
     }
 }
@@ -1768,14 +1798,14 @@ export async function viewDepartmentList(req, res) {
 }
 
 export async function createDepartment(req, res) {
-    const { department_name } = req.body;
+    const { department_name, description } = req.body;
     const { companyId, userId, roleId } = req.user;
     const companyPool = await getCompanyPool(companyId);
     const { ipAddress, deviceInfo } = getRequestInfo(req);
     try {
         const result = await companyPool.query(
-            `INSERT INTO departments(department_name, user_id, company_id) VALUES ($1, $2, $3) RETURNING *`,
-            [department_name, userId, companyId]
+            `INSERT INTO departments(department_name, description, user_id, company_id) VALUES ($1, $2, $3, $4) RETURNING *`,
+            [department_name, description, userId, companyId]
         );
         await logAudit(companyPool, {
             module_name: "Department Master", page_name: "Department Create", table_name: "departments",
@@ -1786,6 +1816,7 @@ export async function createDepartment(req, res) {
         return res.status(201).json({ message: "Department Created Successfully", department: result.rows[0] });
     } catch (err) {
         console.error("[createDepartment]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create Department", details: err.message });
     }
 }
@@ -1808,15 +1839,15 @@ export async function viewDepartment(req, res) {
 }
 
 export async function updateDepartment(req, res) {
-    const { department_name } = req.body;
+    const { department_name, description } = req.body;
     const { departmentId } = req.params;
     const { companyId, userId, roleId } = req.user;
     const companyPool = await getCompanyPool(companyId);
     const { ipAddress, deviceInfo } = getRequestInfo(req);
     try {
         const result = await companyPool.query(
-            `UPDATE departments SET department_name=$1 WHERE department_id=$2 and is_deleted=FALSE AND company_id=$3 RETURNING *`,
-            [department_name, departmentId, companyId]
+            `UPDATE departments SET department_name=$1, description=$2 WHERE department_id=$3 and is_deleted=FALSE AND company_id=$4 RETURNING *`,
+            [department_name, description, departmentId, companyId]
         );
         if (result.rows.length === 0) return res.status(404).json({ error: "Department not found" });
         await logAudit(companyPool, {
@@ -1828,6 +1859,7 @@ export async function updateDepartment(req, res) {
         return res.status(200).json({ message: "Department Updated Successfully", department: result.rows[0] });
     } catch (err) {
         console.error("[updateDepartment]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update Department", details: err.message });
     }
 }
@@ -1878,14 +1910,14 @@ export async function viewBranchList(req, res) {
 }
 
 export async function createBranch(req, res) {
-    const { branch_name, city_id } = req.body;
+    const { branch_name, branch_code, address, city_id } = req.body;
     const { companyId, userId, roleId } = req.user;
     const companyPool = await getCompanyPool(companyId);
     const { ipAddress, deviceInfo } = getRequestInfo(req);
     try {
         const result = await companyPool.query(
-            `INSERT INTO branch_mst(branch_name, city_id, user_id) VALUES ($1, $2, $3) RETURNING *`,
-            [branch_name, city_id ?? null, userId]
+            `INSERT INTO branch_mst(branch_name, branch_code, address, city_id, user_id) VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+            [branch_name, blankToNull(branch_code), address, blankToNull(city_id), userId]
         );
         await logAudit(companyPool, {
             module_name: "Branch Master", page_name: "Branch Create", table_name: "branch_mst",
@@ -1896,6 +1928,7 @@ export async function createBranch(req, res) {
         return res.status(201).json({ message: "Branch Created Successfully", branch: result.rows[0] });
     } catch (err) {
         console.error("[createBranch]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create Branch", details: err.message });
     }
 }
@@ -1915,15 +1948,15 @@ export async function viewBranch(req, res) {
 }
 
 export async function updateBranch(req, res) {
-    const { branch_name, city_id, status } = req.body;
+    const { branch_name, branch_code, address, city_id, status } = req.body;
     const { branchId } = req.params;
     const { companyId, userId, roleId } = req.user;
     const companyPool = await getCompanyPool(companyId);
     const { ipAddress, deviceInfo } = getRequestInfo(req);
     try {
         const result = await companyPool.query(
-            `UPDATE branch_mst SET branch_name=$1, city_id=$2, status=$3 WHERE branch_id=$4 and is_deleted=FALSE RETURNING *`,
-            [branch_name, city_id ?? null, status, branchId]
+            `UPDATE branch_mst SET branch_name=$1, branch_code=$2, address=$3, city_id=$4, status=$5 WHERE branch_id=$6 and is_deleted=FALSE RETURNING *`,
+            [branch_name, blankToNull(branch_code), address, blankToNull(city_id), status, branchId]
         );
         if (result.rows.length === 0) return res.status(404).json({ error: "Branch not found" });
         await logAudit(companyPool, {
@@ -1935,6 +1968,7 @@ export async function updateBranch(req, res) {
         return res.status(200).json({ message: "Branch Updated Successfully", branch: result.rows[0] });
     } catch (err) {
         console.error("[updateBranch]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update Branch", details: err.message });
     }
 }
@@ -1978,14 +2012,14 @@ export async function viewDesignationList(req, res) {
 }
 
 export async function createDesignation(req, res) {
-    const { designation_name, department_id } = req.body;
+    const { designation_name, department_id, description } = req.body;
     const { companyId, userId, roleId } = req.user;
     const companyPool = await getCompanyPool(companyId);
     const { ipAddress, deviceInfo } = getRequestInfo(req);
     try {
         const result = await companyPool.query(
-            `INSERT INTO designations(designation_name, department_id) VALUES ($1, $2) RETURNING *`,
-            [designation_name, department_id ?? null]
+            `INSERT INTO designations(designation_name, department_id, description) VALUES ($1, $2, $3) RETURNING *`,
+            [designation_name, blankToNull(department_id), description]
         );
         await logAudit(companyPool, {
             module_name: "Designation Master", page_name: "Designation Create", table_name: "designations",
@@ -1996,6 +2030,7 @@ export async function createDesignation(req, res) {
         return res.status(201).json({ message: "Designation Created Successfully", designation: result.rows[0] });
     } catch (err) {
         console.error("[createDesignation]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create Designation", details: err.message });
     }
 }
@@ -2015,15 +2050,15 @@ export async function viewDesignation(req, res) {
 }
 
 export async function updateDesignation(req, res) {
-    const { designation_name, department_id, status } = req.body;
+    const { designation_name, department_id, description, status } = req.body;
     const { designationId } = req.params;
     const { companyId, userId, roleId } = req.user;
     const companyPool = await getCompanyPool(companyId);
     const { ipAddress, deviceInfo } = getRequestInfo(req);
     try {
         const result = await companyPool.query(
-            `UPDATE designations SET designation_name=$1, department_id=$2, status=$3 WHERE designation_id=$4 and is_deleted=FALSE RETURNING *`,
-            [designation_name, department_id ?? null, status, designationId]
+            `UPDATE designations SET designation_name=$1, department_id=$2, description=$3, status=$4 WHERE designation_id=$5 and is_deleted=FALSE RETURNING *`,
+            [designation_name, blankToNull(department_id), description, status, designationId]
         );
         if (result.rows.length === 0) return res.status(404).json({ error: "Designation not found" });
         await logAudit(companyPool, {
@@ -2035,6 +2070,7 @@ export async function updateDesignation(req, res) {
         return res.status(200).json({ message: "Designation Updated Successfully", designation: result.rows[0] });
     } catch (err) {
         console.error("[updateDesignation]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update Designation", details: err.message });
     }
 }
@@ -2096,6 +2132,7 @@ export async function createShift(req, res) {
         return res.status(201).json({ message: "Shift Created Successfully", shift: result.rows[0] });
     } catch (err) {
         console.error("[createShift]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create Shift", details: err.message });
     }
 }
@@ -2143,6 +2180,7 @@ export async function updateShift(req, res) {
         return res.status(200).json({ message: "Shift Updated Successfully", shift: result.rows[0] });
     } catch (err) {
         console.error("[updateShift]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update Shift", details: err.message });
     }
 }
@@ -2204,6 +2242,7 @@ export async function createHoliday(req, res) {
         return res.status(201).json({ message: "Holiday Created Successfully", holiday: result.rows[0] });
     } catch (err) {
         console.error("[createHoliday]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create Holiday", details: err.message });
     }
 }
@@ -2243,6 +2282,7 @@ export async function updateHoliday(req, res) {
         return res.status(200).json({ message: "Holiday Updated Successfully", holiday: result.rows[0] });
     } catch (err) {
         console.error("[updateHoliday]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update Holiday", details: err.message });
     }
 }
@@ -2293,7 +2333,7 @@ export async function createCostCenter(req, res) {
     try {
         const result = await companyPool.query(
             `INSERT INTO cost_centers(cost_center_name, department_id) VALUES ($1, $2) RETURNING *`,
-            [cost_center_name, department_id ?? null]
+            [cost_center_name, blankToNull(department_id)]
         );
         await logAudit(companyPool, {
             module_name: "Cost Center Master", page_name: "CostCenter Create", table_name: "cost_centers",
@@ -2304,6 +2344,7 @@ export async function createCostCenter(req, res) {
         return res.status(201).json({ message: "CostCenter Created Successfully", costCenter: result.rows[0] });
     } catch (err) {
         console.error("[createCostCenter]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create CostCenter", details: err.message });
     }
 }
@@ -2331,7 +2372,7 @@ export async function updateCostCenter(req, res) {
     try {
         const result = await companyPool.query(
             `UPDATE cost_centers SET cost_center_name=$1, department_id=$2, status=$3 WHERE cost_center_id=$4 and is_deleted=FALSE RETURNING *`,
-            [cost_center_name, department_id ?? null, status, costCenterId]
+            [cost_center_name, blankToNull(department_id), status, costCenterId]
         );
         if (result.rows.length === 0) return res.status(404).json({ error: "CostCenter not found" });
         await logAudit(companyPool, {
@@ -2343,6 +2384,7 @@ export async function updateCostCenter(req, res) {
         return res.status(200).json({ message: "CostCenter Updated Successfully", costCenter: result.rows[0] });
     } catch (err) {
         console.error("[updateCostCenter]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update CostCenter", details: err.message });
     }
 }
@@ -2404,6 +2446,7 @@ export async function createDocumentType(req, res) {
         return res.status(201).json({ message: "DocumentType Created Successfully", documentType: result.rows[0] });
     } catch (err) {
         console.error("[createDocumentType]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create DocumentType", details: err.message });
     }
 }
@@ -2446,6 +2489,7 @@ export async function updateDocumentType(req, res) {
         return res.status(200).json({ message: "DocumentType Updated Successfully", documentType: result.rows[0] });
     } catch (err) {
         console.error("[updateDocumentType]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update DocumentType", details: err.message });
     }
 }
@@ -2517,6 +2561,7 @@ export async function createDocumentSeries(req, res) {
         return res.status(201).json({ message: "DocumentSeries Created Successfully", documentSeries: result.rows[0] });
     } catch (err) {
         console.error("[createDocumentSeries]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Create DocumentSeries", details: err.message });
     }
 }
@@ -2563,6 +2608,7 @@ export async function updateDocumentSeries(req, res) {
         return res.status(200).json({ message: "DocumentSeries Updated Successfully", documentSeries: result.rows[0] });
     } catch (err) {
         console.error("[updateDocumentSeries]", err);
+        if (err.code === "23505") return res.status(409).json({ error: "A record with this value already exists", details: err.detail });
         return res.status(500).json({ error: "Failed to Update DocumentSeries", details: err.message });
     }
 }
