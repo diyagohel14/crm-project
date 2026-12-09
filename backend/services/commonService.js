@@ -113,13 +113,14 @@ export function priceCalculation(itemsDetails, payload = {}) {
     const selectedTaxByItem = new Map();
     for (const tax of selectedTaxes) {
         const itemIndex = getTaxItemIndex(tax);
-        if (itemIndex === null) continue;
         const taxType = tax.tax_type || "percentage";
         const taxValue = num(tax.tax_percentage, NaN);
         if (!["percentage", "fixed"].includes(taxType) || !Number.isFinite(taxValue) || taxValue < 0
             || (taxType === "percentage" && taxValue > 100)) {
             throw Object.assign(new Error("Selected tax type or value is invalid"), { status: 400 });
         }
+        // Document-level tax (no item link): priced from its own taxable_amount below.
+        if (itemIndex === null) continue;
         const itemTaxes = selectedTaxByItem.get(itemIndex) || [];
         itemTaxes.push({ tax, taxType, taxValue });
         selectedTaxByItem.set(itemIndex, itemTaxes);
@@ -213,10 +214,6 @@ export function priceCalculation(itemsDetails, payload = {}) {
         
     });
 
-    const subtotalAmount = round2(pricedItems.reduce((sum, it) => sum + it.total_rate, 0));
-    const itemsTaxAmount = round2(pricedItems.reduce((sum, it) => sum + it.tax_amount, 0));
-    const discountValue = round2(pricedItems.reduce((sum, it) => sum + it.discount_flat, 0));
-
     // const discountType = payload.discount_type === 'percentage' || payload.discount_type === 'flat'
     //     ? payload.discount_type
     //     : null;
@@ -226,18 +223,6 @@ export function priceCalculation(itemsDetails, payload = {}) {
     //     : discountType === 'flat'
     //         ? round2(discountValue)
     //         : 0;
-
-    const shippingCharges = round2(num(payload.shipping_charges, 0));
-    if (shippingCharges < 0) {
-        throw Object.assign(new Error("shipping_charges cannot be negative"), { status: 400 });
-    }
-    const roundOff = round2(num(payload.round_off, 0));
-    const paidAmount = round2(num(payload.paid_amount, 0));
-
-    const totalAmount = round2(
-        subtotalAmount - discountValue + itemsTaxAmount + shippingCharges + roundOff
-    );
-    const balanceDue = round2(totalAmount - paidAmount);
 
     const calculatedTaxDetails = selectedTaxes.map(tax => {
         const itemIndex = getTaxItemIndex(tax);
@@ -263,17 +248,100 @@ export function priceCalculation(itemsDetails, payload = {}) {
         };
     });
 
+    // Tax rows with no item link are stored as document-level taxes; they count
+    // toward the header totals on top of the per-line tax.
+    const documentTaxAmounts = calculatedTaxDetails
+        .filter(tax => getTaxItemIndex(tax) === null)
+        .map(tax => tax.tax_amount);
+
     return {
         items: pricedItems,
+        ...documentTotals(pricedItems, documentTaxAmounts, payload),
+        taxDetails: calculatedTaxDetails,
+    };
+}
+
+/**
+ * Header totals from already-priced lines (total_rate, discount_flat,
+ * tax_amount) plus document-level tax amounts. The single formula shared by
+ * priceCalculation (create/update) and recomputeStoredDocumentTotals (line delete).
+ */
+export function documentTotals(pricedItems, documentTaxAmounts = [], payload = {}) {
+    const subtotalAmount = round2(pricedItems.reduce((sum, it) => sum + num(it.total_rate), 0));
+    const itemsTaxAmount = round2(pricedItems.reduce((sum, it) => sum + num(it.tax_amount), 0));
+    const discountValue = round2(pricedItems.reduce((sum, it) => sum + num(it.discount_flat), 0));
+    const documentTaxAmount = round2(documentTaxAmounts.reduce((sum, amount) => sum + num(amount), 0));
+    const totalTaxAmount = round2(itemsTaxAmount + documentTaxAmount);
+
+    const shippingCharges = round2(num(payload.shipping_charges, 0));
+    if (shippingCharges < 0) {
+        throw Object.assign(new Error("shipping_charges cannot be negative"), { status: 400 });
+    }
+    const roundOff = round2(num(payload.round_off, 0));
+    const paidAmount = round2(num(payload.paid_amount, 0));
+
+    const totalAmount = round2(
+        subtotalAmount - discountValue + totalTaxAmount + shippingCharges + roundOff
+    );
+    const balanceDue = round2(totalAmount - paidAmount);
+
+    return {
         subtotal_amount: subtotalAmount,
-        // discount_type: discountType,
         discount_value: discountValue,
-        total_tax_amount: itemsTaxAmount,
+        total_tax_amount: totalTaxAmount,
         shipping_charges: shippingCharges,
         round_off: roundOff,
         total_amount: totalAmount,
         paid_amount: paidAmount,
         balance_due: balanceDue,
-        taxDetails: calculatedTaxDetails,
     };
+}
+
+/**
+ * After a line item is removed, re-derive the header totals from the stored,
+ * non-deleted lines and the stored document-level tax rows (no item link),
+ * using the same documentTotals() formula as create/update. Table and column
+ * names come from controller constants, never from the request.
+ *
+ * @param {object} cfg { headerTable, headerIdColumn, headerId, companyId,
+ *   itemsTable, taxTable, itemIdColumn, hasPayment }
+ * @returns {Promise<object|null>} the updated header row
+ */
+export async function recomputeStoredDocumentTotals(client, cfg) {
+    const { headerTable, headerIdColumn, headerId, companyId, itemsTable, taxTable, itemIdColumn, hasPayment } = cfg;
+
+    const header = await client.query(
+        `SELECT round_off${hasPayment ? ", shipping_charges, paid_amount" : ""} FROM ${headerTable}
+          WHERE ${headerIdColumn} = $1 AND company_id = $2 AND is_deleted = FALSE`,
+        [headerId, companyId]
+    );
+    if (header.rows.length === 0) return null;
+
+    const items = await client.query(
+        `SELECT total_rate, discount_flat, tax_amount FROM ${itemsTable}
+          WHERE ${headerIdColumn} = $1 AND company_id = $2 AND is_deleted = FALSE`,
+        [headerId, companyId]
+    );
+    const documentTaxes = await client.query(
+        `SELECT tax_amount FROM ${taxTable}
+          WHERE ${headerIdColumn} = $1 AND ${itemIdColumn} IS NULL AND is_deleted = FALSE`,
+        [headerId]
+    );
+
+    const totals = documentTotals(items.rows, documentTaxes.rows.map(r => r.tax_amount), header.rows[0]);
+    const values = [totals.subtotal_amount, totals.discount_value, totals.total_tax_amount, totals.total_amount];
+    let setPayment = "";
+    if (hasPayment) {
+        values.push(totals.balance_due);
+        setPayment = `, balance_due = $${values.length}`;
+    }
+    values.push(headerId, companyId);
+    const updated = await client.query(
+        `UPDATE ${headerTable} SET subtotal_amount = $1, discount_value = $2, total_tax_amount = $3,
+                total_amount = $4${setPayment}, updated_at = CURRENT_TIMESTAMP
+          WHERE ${headerIdColumn} = $${values.length - 1} AND company_id = $${values.length} AND is_deleted = FALSE
+          RETURNING *`,
+        values
+    );
+    return updated.rows[0] || null;
 }

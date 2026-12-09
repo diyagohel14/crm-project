@@ -13,3 +13,10 @@ test('maps vendor party type to the vendor document series', () => {
 test('rejects unsupported party types', () => {
   assert.throws(() => resolvePartySeriesDocumentType('OTHER'), /Unsupported party type/i);
 });
+
+test('customer/vendor endpoints also act on BOTH parties', async () => {
+  const { matchingPartyTypes } = await import('../services/partyService.js');
+  assert.deepEqual(matchingPartyTypes('customer'), ['CUSTOMER', 'BOTH']);
+  assert.deepEqual(matchingPartyTypes('VENDOR'), ['VENDOR', 'BOTH']);
+  assert.deepEqual(matchingPartyTypes('BOTH'), ['BOTH']);
+});

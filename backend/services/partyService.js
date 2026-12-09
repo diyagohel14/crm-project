@@ -14,6 +14,15 @@ function normalizePartyType(partyType) {
     return String(partyType ?? "").trim().toUpperCase();
 }
 
+/**
+ * Party types a customer/vendor endpoint may act on: its own type plus 'BOTH'
+ * (a BOTH party is simultaneously a customer and a vendor).
+ */
+export function matchingPartyTypes(partyType) {
+    const normalizedPartyType = normalizePartyType(partyType);
+    return normalizedPartyType === "BOTH" ? ["BOTH"] : [normalizedPartyType, "BOTH"];
+}
+
 export function resolvePartySeriesDocumentType(partyType, fallbackDocumentTypeId = null) {
     const normalizedPartyType = normalizePartyType(partyType);
 
@@ -167,9 +176,10 @@ export async function UpdateParty(partyId, partyData, companyId, userId, financi
         const documentTypeId = resolvePartySeriesDocumentType(normalizedPartyType, partyData.document_type_id ?? options.documentTypeId);
 
         const updatePartyQuery = `UPDATE tbl_party
-        SET party_type = $1, party_name = $2, email = $3, phone = $4, gst_no = $5, pan_no = $6, website = $7, notes = $8, opening_balance = $9, authorized_signature = $10, currency_id = $11
-        WHERE party_id = $12 
+        SET party_type = CASE WHEN party_type = 'BOTH' THEN 'BOTH' ELSE $1::varchar END, party_name = $2, email = $3, phone = $4, gst_no = $5, pan_no = $6, website = $7, notes = $8, opening_balance = $9, authorized_signature = $10, currency_id = $11
+        WHERE party_id = $12
         AND company_id = $13
+        AND party_type = ANY($14::varchar[])
         AND is_deleted = FALSE RETURNING *`;
 
         const partyValues = [
@@ -185,7 +195,8 @@ export async function UpdateParty(partyId, partyData, companyId, userId, financi
             partyData.authorized_signature ?? null,
             blankToNull(partyData.currency_id),
             partyId,
-            companyId
+            companyId,
+            matchingPartyTypes(normalizedPartyType)
         ];
 
         const result = await client.query(updatePartyQuery, partyValues);
@@ -236,9 +247,9 @@ export async function DeleteParty(partyId, partyData, companyId, userId, financi
 
 
         const updatePartyQuery = `UPDATE tbl_party SET is_deleted = $1, status = $2
-        WHERE party_id = $3 AND company_id = $4 AND is_deleted = FALSE AND party_type = $5 RETURNING *`;
+        WHERE party_id = $3 AND company_id = $4 AND is_deleted = FALSE AND party_type = ANY($5::varchar[]) RETURNING *`;
 
-        const partyValues = [true, 'inactive', partyId, companyId, normalizedPartyType];
+        const partyValues = [true, 'inactive', partyId, companyId, matchingPartyTypes(normalizedPartyType)];
 
         const result = await client.query(updatePartyQuery, partyValues);
         if (result.rowCount === 0) {

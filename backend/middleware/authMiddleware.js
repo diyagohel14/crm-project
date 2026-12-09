@@ -45,14 +45,20 @@ export async function requireAuth(req, res, next) {
   try {
     const companyPool = req.companyPool ?? await getCompanyPool(req.user.companyId);
     const userResult = await companyPool.query(
-      "SELECT role_id FROM users WHERE user_id = $1 AND company_id = $2 AND status = 'active' AND is_deleted = FALSE",
+      `SELECT u.role_id,
+              (SELECT fy.financial_year_id FROM financial_years fy
+                WHERE fy.is_current = TRUE AND fy.is_deleted = FALSE LIMIT 1) AS current_financial_year_id
+         FROM users u
+        WHERE u.user_id = $1 AND u.company_id = $2 AND u.status = 'active' AND u.is_deleted = FALSE`,
       [req.user.userId, req.user.companyId]
     );
     if (!userResult.rows.length) return res.status(401).json({ error: "User account is inactive" });
-    // Tokens no longer expire, so take the role from the database: a role change
-    // must apply on the next request, not at the next login.
-    const currentRoleId = userResult.rows[0].role_id;
+    // Tokens no longer expire, so take the role and the current financial year from the
+    // database: a role change or a financial-year switch must apply on the next request,
+    // not at the next login (login picks the same "is_current" year).
+    const { role_id: currentRoleId, current_financial_year_id: currentFyId } = userResult.rows[0];
     if (currentRoleId !== undefined && currentRoleId !== null) req.user.roleId = currentRoleId;
+    if (currentFyId !== undefined && currentFyId !== null) req.user.financialYearId = currentFyId;
   } catch (err) {
     // A suspended or deleted company is a logout, not an outage.
     if (/has been deleted|not active|No company found/i.test(err?.message || "")) {

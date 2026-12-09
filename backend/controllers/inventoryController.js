@@ -538,6 +538,19 @@ export async function deleteStockTransfer(req, res) {
     
     try {
         await client.query('BEGIN');
+        const header = await client.query(
+            `SELECT status FROM stock_transfer
+             WHERE stock_transfer_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [transferId, companyId]
+        );
+        if (header.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Stock Transfer not found" });
+        }
+        if (header.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Stock Transfer cannot be deleted because its status is '${header.rows[0].status}'; cancel it instead` });
+        }
         const result = await deleteModule(client, 'stock_transfer', 'stock_transfer_id', transferId, { company_id: companyId });
         if (result.result.length === 0) {
             await client.query('ROLLBACK');
@@ -776,6 +789,19 @@ export async function deleteStockAdjustment(req, res) {
     const { ipAddress, deviceInfo } = getRequestInfo(req);
     try {
         await client.query('BEGIN');
+        const header = await client.query(
+            `SELECT status FROM stock_adjustment
+             WHERE stock_adjustment_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [adjustmentId, companyId]
+        );
+        if (header.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Stock Adjustment not found" });
+        }
+        if (header.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Stock Adjustment cannot be deleted because its status is '${header.rows[0].status}'` });
+        }
         const result = await deleteModule(client, 'stock_adjustment', 'stock_adjustment_id', adjustmentId, { company_id: companyId });
         if (result.result.length === 0) {
             await client.query('ROLLBACK');

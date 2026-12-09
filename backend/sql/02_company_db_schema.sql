@@ -667,7 +667,7 @@ CREATE TABLE IF NOT EXISTS tbl_company_profile (
     company_profile_id     SERIAL PRIMARY KEY,               -- usually just 1 row per company DB
     company_name           VARCHAR(150) NOT NULL,              -- registered legal name
     trade_name             VARCHAR(150),                        -- optional, display/brand name if different
-    logo                    VARCHAR(255),                        -- file path/URL
+    logo                    TEXT,                        -- file path/URL
     registration_number      VARCHAR(50),                          -- CIN / company registration no.
     gst_no                    VARCHAR(100),                          -- GSTIN / VAT number
     pan_no                     VARCHAR(100),                          -- India-specific, optional
@@ -681,7 +681,7 @@ CREATE TABLE IF NOT EXISTS tbl_company_profile (
     state_id                          INTEGER REFERENCES state_mst(state_id),
     country_id                         INTEGER REFERENCES country_mst(country_id),
     pincode                              VARCHAR(10),
-    authorized_signature                  VARCHAR(255),                 -- file path/URL
+    authorized_signature                  TEXT,                 -- file path/URL
     currency_id                            INTEGER REFERENCES currency_mst(currency_id),
     financial_year_id                       INTEGER REFERENCES financial_years(financial_year_id),
     is_deleted                                BOOLEAN DEFAULT FALSE,
@@ -1489,7 +1489,7 @@ CREATE TABLE IF NOT EXISTS tbl_proforma (
     terms_conditions                                 TEXT,
     notes                                              TEXT,
     status       VARCHAR(20) DEFAULT 'draft'
-                 CHECK (status IN ('draft', 'sent', 'viewed', 'accepted', 'rejected', 'expired', 'revised')),
+                 CHECK (status IN ('draft', 'sent', 'viewed', 'accepted', 'rejected', 'expired', 'revised','converted')),
     is_deleted     BOOLEAN DEFAULT FALSE,
     user_id         INTEGER,
     company_id       INTEGER,

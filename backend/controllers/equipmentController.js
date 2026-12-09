@@ -12,6 +12,7 @@ import { logAudit } from "../services/authService.js";
 import { deleteModule } from "../services/commonService.js";
 import { computeEquipmentCost, recalcProjectCost } from "../services/costingService.js";
 import { buildSetClause, cleanText, httpError, isValidDateOnly, parsePaging, pickFields, sendError, toDateOnly } from "../services/crmService.js";
+import { assertProjectOpenForCostLogs } from "./manpowerController.js";
 
 const EQUIPMENT_TYPES = [
     "crane", "welding_machine", "generator", "compressor", "lifting_equipment",
@@ -210,12 +211,13 @@ const LOG_JOINS = `
     LEFT JOIN equipment_mst e ON e.equipment_id = l.equipment_id
     LEFT JOIN tbl_project_sites ps ON ps.site_id = l.site_id`;
 
-async function assertProjectExists(client, projectId, companyId) {
+async function assertProjectExists(client, projectId, companyId, { forWrite = false } = {}) {
     const p = await client.query(
-        `SELECT project_id FROM tbl_project WHERE project_id = $1 AND company_id = $2 AND is_deleted = FALSE`,
+        `SELECT project_id, status FROM tbl_project WHERE project_id = $1 AND company_id = $2 AND is_deleted = FALSE`,
         [projectId, companyId]
     );
     if (p.rows.length === 0) throw httpError(404, "Project not found");
+    if (forWrite) assertProjectOpenForCostLogs(p.rows[0]);
 }
 
 export async function getEquipmentLogs(req, res) {
@@ -271,7 +273,7 @@ export async function addEquipmentLog(req, res) {
         client = await companyPool.connect();
         await client.query("BEGIN");
 
-        await assertProjectExists(client, projectId, companyId);
+        await assertProjectExists(client, projectId, companyId, { forWrite: true });
 
         const eq = await client.query(
             `SELECT * FROM equipment_mst WHERE equipment_id = $1 AND company_id = $2 AND is_deleted = FALSE`,
@@ -343,6 +345,8 @@ export async function updateEquipmentLog(req, res) {
         const companyPool = await getCompanyPool(companyId);
         client = await companyPool.connect();
         await client.query("BEGIN");
+
+        await assertProjectExists(client, projectId, companyId, { forWrite: true });
 
         const existing = await client.query(
             `SELECT * FROM tbl_project_equipment_log
@@ -431,6 +435,8 @@ export async function deleteEquipmentLog(req, res) {
         const companyPool = await getCompanyPool(companyId);
         client = await companyPool.connect();
         await client.query("BEGIN");
+
+        await assertProjectExists(client, projectId, companyId, { forWrite: true });
 
         const result = await client.query(
             `UPDATE tbl_project_equipment_log SET is_deleted = TRUE, updated_at = CURRENT_TIMESTAMP

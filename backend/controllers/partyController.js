@@ -25,7 +25,7 @@ export async function viewCustomers(req, res) {
             (SELECT json_agg(cont) FROM tbl_party_contact_person AS cont 
             WHERE cont.party_id = p.party_id AND cont.company_id = p.company_id AND cont.is_deleted = FALSE),'[]'::json) as contactPersons
             FROM tbl_party AS p 
-            WHERE p.party_id = $1 AND p.company_id = $2 AND p.is_deleted = FALSE AND p.party_type = 'CUSTOMER'
+            WHERE p.party_id = $1 AND p.company_id = $2 AND p.is_deleted = FALSE AND p.party_type IN ('CUSTOMER', 'BOTH')
             ORDER BY p.party_name ASC
             `;
             result = await companyPool.query(query, [customerId, companyId]);
@@ -39,7 +39,7 @@ export async function viewCustomers(req, res) {
             (SELECT json_agg(cont) FROM tbl_party_contact_person AS cont 
             WHERE cont.party_id = p.party_id AND cont.company_id = p.company_id AND cont.is_deleted = FALSE),'[]'::json) as contactPersons
             FROM tbl_party AS p 
-            WHERE p.company_id = $1 AND p.is_deleted = FALSE AND p.party_type = 'CUSTOMER'
+            WHERE p.company_id = $1 AND p.is_deleted = FALSE AND p.party_type IN ('CUSTOMER', 'BOTH')
             ORDER BY p.party_name ASC
             `;
             result = await companyPool.query(query, [companyId]);
@@ -243,7 +243,7 @@ export async function viewVendors(req, res) {
             (SELECT json_agg(cont) FROM tbl_party_contact_person AS cont 
             WHERE cont.party_id = p.party_id AND cont.company_id = p.company_id AND cont.is_deleted = FALSE),'[]'::json) as contactPerson
             FROM tbl_party AS p 
-            WHERE p.party_id = $1 AND p.company_id = $2 AND p.is_deleted = FALSE AND p.party_type = 'VENDOR'
+            WHERE p.party_id = $1 AND p.company_id = $2 AND p.is_deleted = FALSE AND p.party_type IN ('VENDOR', 'BOTH')
             ORDER BY p.party_name ASC
             `;
             result = await companyPool.query(query, [vendorId, companyId]);
@@ -256,7 +256,7 @@ export async function viewVendors(req, res) {
             (SELECT json_agg(cont) FROM tbl_party_contact_person AS cont 
             WHERE cont.party_id = p.party_id AND cont.company_id = p.company_id AND cont.is_deleted = FALSE),'[]'::json) as contactPerson
             FROM tbl_party AS p 
-            WHERE p.company_id = $1 AND p.is_deleted = FALSE AND p.party_type = 'VENDOR'
+            WHERE p.company_id = $1 AND p.is_deleted = FALSE AND p.party_type IN ('VENDOR', 'BOTH')
             ORDER BY p.party_name ASC
             `;
             result = await companyPool.query(query, [companyId]);

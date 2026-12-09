@@ -71,12 +71,23 @@ const LOG_JOINS = `
     LEFT JOIN tbl_party p2 ON p2.party_id = m.subcontractor_id
     LEFT JOIN users u ON u.user_id = m.user_id`;
 
-async function assertProjectExists(client, projectId, companyId) {
+// Cost logs on these projects would keep moving actual_cost after the project is finished.
+export const COST_LOCKED_PROJECT_STATUSES = ["closed", "cancelled"];
+
+export function assertProjectOpenForCostLogs(project) {
+    const status = String(project?.status || "").toLowerCase();
+    if (COST_LOCKED_PROJECT_STATUSES.includes(status)) {
+        throw httpError(400, `Cost logs cannot be changed on a ${status} project`);
+    }
+}
+
+async function assertProjectExists(client, projectId, companyId, { forWrite = false } = {}) {
     const p = await client.query(
         `SELECT project_id, status FROM tbl_project WHERE project_id = $1 AND company_id = $2 AND is_deleted = FALSE`,
         [projectId, companyId]
     );
     if (p.rows.length === 0) throw httpError(404, "Project not found");
+    if (forWrite) assertProjectOpenForCostLogs(p.rows[0]);
     return p.rows[0];
 }
 
@@ -146,7 +157,7 @@ export async function addManpowerLog(req, res) {
         client = await companyPool.connect();
         await client.query("BEGIN");
 
-        await assertProjectExists(client, projectId, companyId);
+        await assertProjectExists(client, projectId, companyId, { forWrite: true });
 
         const trade = await client.query(`SELECT trade_id FROM labour_trade_mst WHERE trade_id = $1 AND status = 'active'`, [payload.trade_id]);
         if (trade.rows.length === 0) throw httpError(400, "trade_id does not match an active labour trade");
@@ -216,6 +227,8 @@ export async function updateManpowerLog(req, res) {
         client = await companyPool.connect();
         await client.query("BEGIN");
 
+        await assertProjectExists(client, projectId, companyId, { forWrite: true });
+
         const existing = await client.query(
             `SELECT * FROM tbl_project_manpower_log
               WHERE manpower_log_id = $1 AND project_id = $2 AND company_id = $3 AND is_deleted = FALSE FOR UPDATE`,
@@ -270,6 +283,8 @@ export async function deleteManpowerLog(req, res) {
         const companyPool = await getCompanyPool(companyId);
         client = await companyPool.connect();
         await client.query("BEGIN");
+
+        await assertProjectExists(client, projectId, companyId, { forWrite: true });
 
         const result = await client.query(
             `UPDATE tbl_project_manpower_log SET is_deleted = TRUE, updated_at = CURRENT_TIMESTAMP

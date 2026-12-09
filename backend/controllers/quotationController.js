@@ -6,7 +6,7 @@ import { getNextSeries } from "../services/seriesService.js"
 import { DOCUMENT_TYPES } from "../constants/documentTypes.js";
 import { getRequestInfo } from "../utils/crypto.js";
 import { logAudit } from "../services/authService.js";
-import { deleteModule, priceCalculationFromDatabase, num } from "../services/commonService.js"
+import { deleteModule, priceCalculationFromDatabase, num, recomputeStoredDocumentTotals } from "../services/commonService.js"
 import { linkQuotationToEnquiry } from "../services/enquiryService.js";
 
 export function resolveQuotationItemLink(insertedItemIds = [], taxDetail = {}) {
@@ -164,7 +164,7 @@ export async function createQuotation(req, res) {
             priced.total_amount,
             payload.terms_conditions || null,
             payload.notes || null,
-            payload.status || 'draft',
+            'draft', // status only moves through changeStatus
             userId,
             companyId
         ];
@@ -272,7 +272,7 @@ export async function updateQuotation(req, res) {
 
         //Check quotation
         const quotationQuery = await client.query(
-            `SELECT quotation_id, status FROM tbl_quotation
+            `SELECT quotation_id, status, party_id, enquiry_id FROM tbl_quotation
              WHERE quotation_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
             [quotationId, companyId]
         );
@@ -284,6 +284,11 @@ export async function updateQuotation(req, res) {
         if (quotation.status !== 'draft') {
             await client.query('ROLLBACK');
             return res.status(400).json({ success: false, message: `Quotation cannot be updated because its status is '${quotation.status}'` });
+        }
+        // The linked enquiry belongs to a customer, so the quotation's customer is fixed.
+        if (quotation.enquiry_id && Number(quotation.party_id) !== Number(payload.party_id)) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: "party_id cannot be changed on a quotation linked to an enquiry" });
         }
 
         const updateQuotationSql = `UPDATE tbl_quotation SET
@@ -467,6 +472,20 @@ export async function deleteQuotation(req, res) {
     try {
         await client.query('BEGIN');
 
+        const headerQuery = await client.query(
+            `SELECT status FROM tbl_quotation
+             WHERE quotation_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [quotationId, companyId]
+        );
+        if (headerQuery.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Quotation not found" });
+        }
+        if (headerQuery.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Quotation cannot be deleted because the quotation status is '${headerQuery.rows[0].status}'; only draft documents can be changed` });
+        }
+
         const result = await deleteModule(client, 'tbl_quotation', 'quotation_id', quotationId, { company_id: companyId });
         if (result.result.length === 0) {
             await client.query('ROLLBACK');
@@ -518,6 +537,29 @@ export async function deleteQuotationItems(req, res) {
     try {
         await client.query('BEGIN');
 
+        const headerQuery = await client.query(
+            `SELECT status FROM tbl_quotation
+             WHERE quotation_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [quotationId, companyId]
+        );
+        if (headerQuery.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Quotation not found" });
+        }
+        if (headerQuery.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Quotation items cannot be deleted because the quotation status is '${headerQuery.rows[0].status}'; only draft documents can be changed` });
+        }
+        const otherItems = await client.query(
+            `SELECT 1 FROM tbl_quotation_items
+             WHERE quotation_id = $1 AND company_id = $2 AND is_deleted = FALSE AND quotation_item_id <> $3 LIMIT 1`,
+            [quotationId, companyId, quotationItemId]
+        );
+        if (otherItems.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: "This quotation needs at least one item; delete the quotation instead" });
+        }
+
         const itemsResult = await deleteModule(client, 'tbl_quotation_items', 'quotation_item_id', quotationItemId, { quotation_id: quotationId, company_id: companyId });
 
         if (itemsResult.result.length === 0) {
@@ -527,11 +569,19 @@ export async function deleteQuotationItems(req, res) {
 
         const taxResult = await deleteModule(client, 'tbl_quotation_tax_details', 'quotation_item_id', quotationItemId, { quotation_id: quotationId });
 
+        // Keep the header totals in step with the remaining lines and document-level taxes.
+        const header = await recomputeStoredDocumentTotals(client, {
+            headerTable: 'tbl_quotation', headerIdColumn: 'quotation_id', headerId: quotationId, companyId,
+            itemsTable: 'tbl_quotation_items', taxTable: 'tbl_quotation_tax_details', itemIdColumn: 'quotation_item_id',
+            hasPayment: false
+        });
+
         await client.query('COMMIT');
 
         return res.status(200).json({
             success: true,
             message: 'Quotation Item Deleted',
+            Quotations: header,
             itemsDetails: itemsResult.result,
             taxDetails: taxResult.result
         });

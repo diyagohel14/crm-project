@@ -7,6 +7,8 @@ import {
     getItemsCategories, getItemsParentCategories, getItemsSubCategories, getItemsCategoryById, createItemsCategory, updateItemsCategory, deleteItemsCategory,
     viewItems, createItems, updateItems, deleteItems
 } from "../controllers/itemsController.js";
+import { exportItems, downloadItemImportTemplate, importItems } from "../controllers/itemImportExportController.js";
+import { uploadExcelFile } from "../middleware/uploadMiddleware.js";
 
 const router = Router();
 
@@ -27,6 +29,13 @@ router.get("/item-category/:itemCategoryId", requireAuth, requirePermission("ite
 router.post("/item-category", requireAuth, requirePermission("item_category:create"), createItemsCategory);  //102
 router.put("/item-category/:itemCategoryId", requireAuth, requirePermission("item_category:update"), updateItemsCategory);  //103
 router.delete("/item-category/:itemCategoryId",requireAuth, requirePermission("item_category:delete"), deleteItemsCategory);  //104
+
+//ITEMS EXCEL IMPORT / EXPORT (declared before /items/:itemsId so "export"/"import" aren't read as an id)
+router.get("/items/export", requireAuth, requirePermission("items:view"), exportItems);
+router.get("/items/import/template", requireAuth, requirePermission("items:create"), downloadItemImportTemplate);
+// multipart/form-data, field "file"; ?dryRun=true to validate only, ?skipInvalid=true to save the valid rows.
+// Rows that update an existing item (Item Code filled) also need items:update.
+router.post("/items/import", requireAuth, requirePermission("items:create"), uploadExcelFile("file"), importItems);
 
 //ITEMS DETAILS
 router.get("/items", requireAuth, requirePermission("items:view"), viewItems);     //105

@@ -169,7 +169,7 @@ export async function createPurchaseOrder(req, res) {
             priced.balance_due,
             payload.terms_conditions || null,
             payload.notes || null,
-            payload.status || 'draft',
+            'draft', // status only changes through changeStatus
             payload.project_id || null,
             userId,
             companyId
@@ -472,6 +472,20 @@ export async function deletePurchaseOrder(req, res) {
     try {
         await client.query('BEGIN');
 
+        const header = await client.query(
+            `SELECT status FROM tbl_purchase_orders
+             WHERE purchase_order_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [purchaseOrderId, companyId]
+        );
+        if (header.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Purchase Order not found" });
+        }
+        if (header.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Purchase Order cannot be deleted because its status is '${header.rows[0].status}'` });
+        }
+
         const result = await deleteModule(client, 'tbl_purchase_orders', 'purchase_order_id', purchaseOrderId, { company_id: companyId });
         if (result.result.length === 0) {
             await client.query('ROLLBACK');
@@ -522,6 +536,20 @@ export async function deletePurchaseOrderItems(req, res) {
     const client = await companyPool.connect();
     try {
         await client.query('BEGIN');
+
+        const header = await client.query(
+            `SELECT status FROM tbl_purchase_orders
+             WHERE purchase_order_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [purchaseOrderId, companyId]
+        );
+        if (header.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Purchase Order not found" });
+        }
+        if (header.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Purchase Order items cannot be deleted because its status is '${header.rows[0].status}'` });
+        }
 
         const itemsResult = await deleteModule(client, 'tbl_purchase_order_items', 'purchase_order_item_id', purchaseOrderItemId, { purchase_order_id: purchaseOrderId, company_id: companyId });
 

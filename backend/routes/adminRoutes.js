@@ -3,7 +3,7 @@ import { Router } from "express";
 import {
     registerAdmin, loginAdmin, logoutAdmin,
     viewPalnns, createPalnns, updatePalnns, deletePalnns,
-    createCompany, viewCompany, deleteCompany, hardDeleteCompany, changeStatus
+    createCompany, viewCompany, deleteCompany, hardDeleteCompany, changeStatus, activateCompany
 } from "../controllers/adminController.js";
 import { requireAdmin } from "../middleware/adminMiddleware.js";
 import { adminPool } from "../config/adminDb.js";
@@ -40,6 +40,7 @@ router.post("/companies", requireAdmin, createCompany);
 router.get("/companies", requireAdmin, viewCompany);
 router.get("/companies/:companyId", requireAdmin, viewCompany);
 router.delete("/companies/:companyId", requireAdmin, deleteCompany);
+router.put("/companies/:companyId", requireAdmin, activateCompany);  // Optional: to reactivate a soft-deleted company
 // Irreversible: physically drops the tenant's database. Requires the
 // company to already be soft-deleted and the caller to echo back its
 // company_code as { confirmCompanyCode } in the body.

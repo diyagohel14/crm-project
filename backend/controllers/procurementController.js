@@ -40,6 +40,24 @@ export function validateGoodsReceiptItems(items, purchaseOrderItems) {
     return receivedQuantities;
 }
 
+export function stockKey(itemId, warehouseId, batchId) {
+    return `${Number(itemId)}:${Number(warehouseId)}:${batchId ? Number(batchId) : 0}`;
+}
+
+// Given the ledger quantities a reversal would remove and the current on-hand
+// balance per item/warehouse/batch, return the entries that would go negative.
+export function findReversalShortfalls(reversals, balances) {
+    const shortfalls = [];
+    for (const row of reversals) {
+        const available = Number(balances.get(stockKey(row.item_id, row.warehouse_id, row.batch_id)) || 0);
+        const required = Number(row.quantity);
+        if (available < required) {
+            shortfalls.push({ item_id: Number(row.item_id), warehouse_id: Number(row.warehouse_id), batch_id: row.batch_id ? Number(row.batch_id) : null, available, required });
+        }
+    }
+    return shortfalls;
+}
+
 async function validateItems(client, items, companyId) {
     if (!Array.isArray(items) || items.length === 0) {
         throw Object.assign(new Error("At least one item is required"), { status: 400 });
@@ -340,7 +358,45 @@ export async function approveGoodsReceipt(req, res) {
             return res.json({ success: true, GoodsReceipts: updated.rows[0] });
         }
 
+        let purchaseOrder = null;
+        if (current === "approved" && status === "cancelled") {
+            // Lock order mirrors approval: GRN, then PO, then stock buckets.
+            const po = await client.query(
+                `SELECT purchase_order_id, status FROM tbl_purchase_orders
+                 WHERE purchase_order_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+                [grn.rows[0].purchase_order_id, companyId]
+            );
+            purchaseOrder = po.rows[0] || null;
+            const reversals = await client.query(
+                `SELECT item_id, warehouse_id, batch_id, SUM(quantity) AS quantity FROM stock_ledger
+                 WHERE company_id = $1 AND txn_source = 'GRN' AND source_id = $2 AND txn_type = 'IN' AND is_deleted = FALSE
+                 GROUP BY item_id, warehouse_id, batch_id ORDER BY item_id, warehouse_id, batch_id`,
+                [companyId, grn.rows[0].grn_id]
+            );
+            const balances = new Map();
+            for (const row of reversals.rows) {
+                balances.set(stockKey(row.item_id, row.warehouse_id, row.batch_id), await lockedStockBalance(client, companyId, row.item_id, row.warehouse_id, row.batch_id));
+            }
+            const shortfalls = findReversalShortfalls(reversals.rows, balances);
+            if (shortfalls.length) {
+                const first = shortfalls[0];
+                throw Object.assign(new Error(`GRN cannot be cancelled: received stock for item ${first.item_id} has already been consumed (available ${first.available}, received ${first.required})`), { status: 409 });
+            }
+            await client.query(
+                `UPDATE stock_ledger SET is_deleted = TRUE
+                 WHERE company_id = $1 AND txn_source = 'GRN' AND source_id = $2 AND is_deleted = FALSE`,
+                [companyId, grn.rows[0].grn_id]
+            );
+        }
+
         const updated = await client.query(`UPDATE goods_receipts SET status = $3, updated_at = CURRENT_TIMESTAMP WHERE grn_id = $1 AND company_id = $2 RETURNING *`, [req.params.grnId, companyId, status]);
+
+        if (purchaseOrder && ["partially_received", "received"].includes(purchaseOrder.status)) {
+            // Recompute the PO receiving status; with no approved GRN left it returns to
+            // 'processing', the state that precedes partially_received in the PO transition table.
+            await client.query(`UPDATE tbl_purchase_orders SET status = CASE WHEN NOT EXISTS (SELECT 1 FROM goods_receipts gr WHERE gr.purchase_order_id = $1 AND gr.status = 'approved' AND gr.is_deleted = FALSE AND EXISTS (SELECT 1 FROM goods_receipt_items gri WHERE gri.grn_id = gr.grn_id AND gri.is_deleted = FALSE)) THEN 'processing' WHEN EXISTS (SELECT 1 FROM tbl_purchase_order_items poi WHERE poi.purchase_order_id = $1 AND poi.is_deleted = FALSE AND (SELECT COALESCE(SUM(gri.quantity), 0) FROM goods_receipt_items gri JOIN goods_receipts gr ON gr.grn_id = gri.grn_id WHERE gri.purchase_order_item_id = poi.purchase_order_item_id AND gr.status = 'approved' AND gr.is_deleted = FALSE AND gri.is_deleted = FALSE) < poi.quantity) THEN 'partially_received' ELSE 'received' END, updated_at = CURRENT_TIMESTAMP WHERE purchase_order_id = $1 AND company_id = $2`, [purchaseOrder.purchase_order_id, companyId]);
+        }
+
         await logAudit(client, {
             module_name: "Goods Receipt",
             page_name: "GRN Status",
@@ -422,10 +478,16 @@ export async function createSiteIssue(req, res) {
     } catch (err) { await client.query("ROLLBACK").catch(() => { }); return errorResponse(res, err, "Failed to create site issue"); } finally { client.release(); }
 }
 
-async function ensureStock(client, companyId, itemId, warehouseId, batchId, requested) {
+// Locks the item/warehouse/batch stock bucket for this transaction and returns its on-hand balance.
+async function lockedStockBalance(client, companyId, itemId, warehouseId, batchId) {
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`inventory:${companyId}:${itemId}:${warehouseId}:${batchId || 0}`]);
     const result = await client.query(`SELECT COALESCE(SUM(CASE WHEN txn_type = 'IN' THEN quantity ELSE -quantity END), 0) AS available FROM stock_ledger WHERE company_id = $1 AND item_id = $2 AND warehouse_id = $3 AND batch_id IS NOT DISTINCT FROM $4 AND is_deleted = FALSE`, [companyId, itemId, warehouseId, batchId || null]);
-    if (Number(result.rows[0].available) < requested) throw Object.assign(new Error(`Insufficient stock for item ${itemId}; available stock: ${result.rows[0].available}`), { status: 409 });
+    return Number(result.rows[0].available);
+}
+
+async function ensureStock(client, companyId, itemId, warehouseId, batchId, requested) {
+    const available = await lockedStockBalance(client, companyId, itemId, warehouseId, batchId);
+    if (available < requested) throw Object.assign(new Error(`Insufficient stock for item ${itemId}; available stock: ${available}`), { status: 409 });
 }
 
 export async function approveSiteIssue(req, res) {
@@ -475,6 +537,22 @@ export async function approveSiteIssue(req, res) {
             });
             await client.query("COMMIT");
             return res.json({ success: true, SiteIssues: updated.rows[0] });
+        }
+
+        if (current === "approved" && status === "cancelled") {
+            // Reverse exactly what approval posted: the OUT ledger rows and the BOQ consumption.
+            const items = await client.query(`SELECT * FROM site_issue_items WHERE issue_id = $1 AND is_deleted = FALSE`, [req.params.issueId]);
+            await client.query(
+                `UPDATE stock_ledger SET is_deleted = TRUE
+                 WHERE company_id = $1 AND txn_source = 'SITE_ISSUE' AND source_id = $2 AND is_deleted = FALSE`,
+                [companyId, issue.rows[0].issue_id]
+            );
+            for (const item of items.rows) {
+                if (item.boq_item_id) await client.query(`UPDATE tbl_project_boq_items
+                    SET consumed_quantity = GREATEST(consumed_quantity - $1, 0), updated_at = CURRENT_TIMESTAMP
+                    WHERE boq_item_id = $2 AND project_id = $3 AND is_deleted = FALSE`,
+                    [item.quantity, item.boq_item_id, issue.rows[0].project_id]);
+            }
         }
 
         const updated = await client.query(`UPDATE site_issues SET status = $3, updated_at = CURRENT_TIMESTAMP WHERE issue_id = $1 AND company_id = $2 RETURNING *`, [req.params.issueId, companyId, status]);

@@ -289,14 +289,26 @@ export async function createSubUser(req, res) {
   const client = await companyPool.connect();
   const { ipAddress, deviceInfo } = getRequestInfo(req);
 
+  let globalUserId = null;
   try {
+    // Login resolves the company from global_users by email OR phone, so a phone number
+    // used by another account (in any company) would send logins to the wrong place.
+    const phoneTaken = await adminPool.query(
+      `SELECT 1 FROM global_users WHERE phone = $1 AND is_deleted = FALSE LIMIT 1`,
+      [phone]
+    );
+    if (phoneTaken.rows.length) {
+      return res.status(409).json({ error: "Phone number already in use" });
+    }
+
     await client.query("BEGIN");
 
     const employeeSeries = await getNextSeries(companyPool,{
         documentTypeId:DOCUMENT_TYPES.EMPLOYEE,
         companyId,
         userId,
-        financialYearId
+        financialYearId,
+        client, // inside this transaction: a failed create must not use up an employee code
     });
 
     const passwordHash = await hashPassword(password);
@@ -308,12 +320,13 @@ export async function createSubUser(req, res) {
       [employeeSeries.series, firstName, lastName ?? null, email, email, passwordHash, phone, companyId, roleId, departmentId ?? null]
     );
 
-    await adminPool.query(
-      `INSERT INTO global_users (email, username, phone, company_id, status) VALUES ($1,$2,$3,$4,'active')`,
+    const globalResult = await adminPool.query(
+      `INSERT INTO global_users (email, username, phone, company_id, status) VALUES ($1,$2,$3,$4,'active') RETURNING global_user_id`,
       [email, email, phone, companyId]
     );
+    globalUserId = globalResult.rows[0].global_user_id;
 
-    await logAudit(companyPool, {
+    await logAudit(client, {
       module_name: "User",
       page_name: "User Profile",
       table_name: "users",
@@ -331,9 +344,13 @@ export async function createSubUser(req, res) {
     await client.query("COMMIT");
     return res.status(201).json({ message: "Sub-user created", userId: userResult.rows[0].user_id });
   } catch (err) {
-    await client.query("ROLLBACK");
-    console.log(err.code);
-    console.log(err.constraint);
+    await client.query("ROLLBACK").catch(() => {});
+    // The tenant insert rolled back: remove the login-routing row written to the admin DB,
+    // otherwise the email/phone would stay "in use" with no user behind it.
+    if (globalUserId !== null) {
+      await adminPool.query(`DELETE FROM global_users WHERE global_user_id = $1`, [globalUserId])
+        .catch((e) => console.error("[createSubUser] failed to remove orphan global_users row", e));
+    }
     if (err.code === "23505") {
         if (err.constraint === "users_email_key") {
             return res.status(409).json({
@@ -385,6 +402,16 @@ export async function updateSubUser(req, res) {
       return res.status(404).json({ error: "Sub-user not found" });
     }
     const old_email = email_result.rows[0].email;
+
+    // The phone is a login identifier across all companies (global_users): keep it unique.
+    const phoneTaken = await adminPool.query(
+      `SELECT 1 FROM global_users WHERE phone = $1 AND email <> $2 AND is_deleted = FALSE LIMIT 1`,
+      [phone, old_email]
+    );
+    if (phoneTaken.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Phone number already in use" });
+    }
 
     const updateResult = await client.query(
       `UPDATE users SET first_name = $1, last_name = $2, phone = $3, profile_image = $4, status = $5, role_id = $6, department_id = $7, updated_at = NOW() WHERE user_id = $8 AND company_id = $9 RETURNING *`,

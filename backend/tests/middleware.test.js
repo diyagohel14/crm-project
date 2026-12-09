@@ -138,3 +138,16 @@ test("requireAnyPermission needs at least one permission name", async () => {
   assert.throws(() => requireAnyPermission(), /at least one permission/);
   assert.equal(typeof requireAnyPermission("hr_employee:view", "hr_self:access"), "function");
 });
+
+test("requireAuth takes the role and current financial year from the database, not the token", async () => {
+  const token = jwt.sign({ userId: 7, companyId: 3, roleId: 1, financialYearId: 4, jti: `fresh-${Date.now()}` }, jwtSecret);
+  const req = requestMock(token);
+  req.companyPool = { query: async () => ({ rows: [{ role_id: 5, current_financial_year_id: 9 }] }) };
+  let called = false;
+  await withSessionRows([{ session_id: "active" }], async () => {
+    await requireAuth(req, responseMock(), () => { called = true; });
+  });
+  assert.equal(called, true);
+  assert.equal(req.user.roleId, 5);
+  assert.equal(req.user.financialYearId, 9);
+});

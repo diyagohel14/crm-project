@@ -6,7 +6,7 @@ import { getNextSeries } from "../services/seriesService.js"
 import { DOCUMENT_TYPES } from "../constants/documentTypes.js";
 import { getRequestInfo } from "../utils/crypto.js";
 import { logAudit } from "../services/authService.js";
-import { deleteModule, priceCalculationFromDatabase, num } from "../services/commonService.js"
+import { deleteModule, priceCalculationFromDatabase, num, recomputeStoredDocumentTotals } from "../services/commonService.js"
 
 export function resolveDeliveryChallanItemLink(insertedItemIds = [], taxDetail = {}) {
     if (!Array.isArray(insertedItemIds)) return null;
@@ -162,7 +162,7 @@ export async function createDeliveryChallan(req, res) {
             priced.total_amount,
             payload.terms_conditions || null,
             payload.notes || null,
-            payload.status || 'draft',
+            'draft', // status only moves through changeStatus
             userId,
             companyId
         ];
@@ -459,6 +459,20 @@ export async function deleteDeliveryChallan(req, res) {
     try {
         await client.query('BEGIN');
 
+        const headerQuery = await client.query(
+            `SELECT status FROM tbl_delivery_challan
+             WHERE delivery_challan_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [deliverychallanId, companyId]
+        );
+        if (headerQuery.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Delivery Challan not found" });
+        }
+        if (headerQuery.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Delivery Challan cannot be deleted because the delivery challan status is '${headerQuery.rows[0].status}'; only draft documents can be changed` });
+        }
+
         const result = await deleteModule(client, 'tbl_delivery_challan', 'delivery_challan_id', deliverychallanId, { company_id: companyId });
         if (result.result.length === 0) {
             await client.query('ROLLBACK');
@@ -510,6 +524,29 @@ export async function deleteDeliveryChallanItems(req, res) {
     try {
         await client.query('BEGIN');
 
+        const headerQuery = await client.query(
+            `SELECT status FROM tbl_delivery_challan
+             WHERE delivery_challan_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [deliverychallanId, companyId]
+        );
+        if (headerQuery.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Delivery Challan not found" });
+        }
+        if (headerQuery.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Delivery Challan items cannot be deleted because the delivery challan status is '${headerQuery.rows[0].status}'; only draft documents can be changed` });
+        }
+        const otherItems = await client.query(
+            `SELECT 1 FROM tbl_delivery_challan_items
+             WHERE delivery_challan_id = $1 AND company_id = $2 AND is_deleted = FALSE AND delivery_challan_item_id <> $3 LIMIT 1`,
+            [deliverychallanId, companyId, deliverychallanItemId]
+        );
+        if (otherItems.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: "This delivery challan needs at least one item; delete the delivery challan instead" });
+        }
+
         const itemsResult = await deleteModule(client, 'tbl_delivery_challan_items', 'delivery_challan_item_id', deliverychallanItemId, { delivery_challan_id: deliverychallanId, company_id: companyId });
 
         if (itemsResult.result.length === 0) {
@@ -519,12 +556,20 @@ export async function deleteDeliveryChallanItems(req, res) {
 
         const taxResult = await deleteModule(client, 'tbl_delivery_challan_tax_details', 'delivery_challan_item_id', deliverychallanItemId, { delivery_challan_id: deliverychallanId });
 
+        // Keep the header totals in step with the remaining lines and document-level taxes.
+        const header = await recomputeStoredDocumentTotals(client, {
+            headerTable: 'tbl_delivery_challan', headerIdColumn: 'delivery_challan_id', headerId: deliverychallanId, companyId,
+            itemsTable: 'tbl_delivery_challan_items', taxTable: 'tbl_delivery_challan_tax_details', itemIdColumn: 'delivery_challan_item_id',
+            hasPayment: false
+        });
+
         
         await client.query('COMMIT');
 
         return res.status(200).json({
             success: true,
             message: 'Delivery Challan Item Deleted',
+            DeliveryChallans: header,
             itemsDetails: itemsResult.result,
             taxDetails: taxResult.result
         });

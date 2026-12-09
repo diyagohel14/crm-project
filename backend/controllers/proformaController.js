@@ -6,7 +6,7 @@ import { getNextSeries } from "../services/seriesService.js"
 import { DOCUMENT_TYPES } from "../constants/documentTypes.js";
 import { getRequestInfo } from "../utils/crypto.js";
 import { logAudit } from "../services/authService.js";
-import { deleteModule, priceCalculationFromDatabase, num } from "../services/commonService.js"
+import { deleteModule, priceCalculationFromDatabase, num, recomputeStoredDocumentTotals } from "../services/commonService.js"
 
 export function resolveProformaItemLink(insertedItemIds = [], taxDetail = {}) {
     if (!Array.isArray(insertedItemIds)) return null;
@@ -45,10 +45,11 @@ const ALLOWED_STATUS_TRANSITIONS = {
     draft: ["sent", "revised"],
     sent: ["viewed", "accepted", "rejected", "expired", "revised"],
     viewed: ["accepted", "rejected", "expired", "revised"],
-    accepted: ["revised"],
+    accepted: ["revised", "converted"],
     rejected: ["revised"],
     expired: ["revised"],
-    revised: []
+    revised: [],
+    converted: []
 };
 
 function isValidStatusTransition(currentStatus, newStatus) {
@@ -163,7 +164,7 @@ export async function createProforma(req, res) {
             priced.total_amount,
             payload.terms_conditions || null,
             payload.notes || null,
-            payload.status || 'draft',
+            'draft', // status only moves through changeStatus
             userId,
             companyId
         ];
@@ -284,8 +285,8 @@ export async function updateProforma(req, res) {
             billing_address_id = $4, shipping_address_id = $5, currency_id = $6,
             subtotal_amount = $7, discount_value = $8, total_tax_amount = $9,
             round_off = $10, total_amount = $11, terms_conditions = $12, notes = $13, 
-            status = $14, updated_at = CURRENT_TIMESTAMP
-            WHERE proforma_id = $15 AND is_deleted = FALSE AND company_id = $16
+            updated_at = CURRENT_TIMESTAMP
+            WHERE proforma_id = $14 AND is_deleted = FALSE AND company_id = $15
             RETURNING *`;
 
         const proformaParams = [
@@ -303,7 +304,6 @@ export async function updateProforma(req, res) {
             priced.total_amount,
             payload.terms_conditions || null,
             payload.notes || null,
-            payload.status || 'draft',
             proformaId,
             companyId
         ];
@@ -460,6 +460,20 @@ export async function deleteProforma(req, res) {
     try {
         await client.query('BEGIN');
 
+        const headerQuery = await client.query(
+            `SELECT status FROM tbl_proforma
+             WHERE proforma_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [proformaId, companyId]
+        );
+        if (headerQuery.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Proforma not found" });
+        }
+        if (headerQuery.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Proforma cannot be deleted because the proforma status is '${headerQuery.rows[0].status}'; only draft documents can be changed` });
+        }
+
         const result = await deleteModule(client, 'tbl_proforma', 'proforma_id', proformaId, { company_id: companyId });
         if (result.result.length === 0) {
             await client.query('ROLLBACK');
@@ -511,6 +525,29 @@ export async function deleteProformaItems(req, res) {
     try {
         await client.query('BEGIN');
 
+        const headerQuery = await client.query(
+            `SELECT status FROM tbl_proforma
+             WHERE proforma_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [proformaId, companyId]
+        );
+        if (headerQuery.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Proforma not found" });
+        }
+        if (headerQuery.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Proforma items cannot be deleted because the proforma status is '${headerQuery.rows[0].status}'; only draft documents can be changed` });
+        }
+        const otherItems = await client.query(
+            `SELECT 1 FROM tbl_proforma_items
+             WHERE proforma_id = $1 AND company_id = $2 AND is_deleted = FALSE AND proforma_item_id <> $3 LIMIT 1`,
+            [proformaId, companyId, proformaItemId]
+        );
+        if (otherItems.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: "This proforma needs at least one item; delete the proforma instead" });
+        }
+
         const itemsResult = await deleteModule(client, 'tbl_proforma_items', 'proforma_item_id', proformaItemId, { proforma_id: proformaId, company_id: companyId });
 
         if (itemsResult.result.length === 0) {
@@ -520,11 +557,19 @@ export async function deleteProformaItems(req, res) {
 
         const taxResult = await deleteModule(client, 'tbl_proforma_tax_details', 'proforma_item_id', proformaItemId, { proforma_id: proformaId });
 
+        // Keep the header totals in step with the remaining lines and document-level taxes.
+        const header = await recomputeStoredDocumentTotals(client, {
+            headerTable: 'tbl_proforma', headerIdColumn: 'proforma_id', headerId: proformaId, companyId,
+            itemsTable: 'tbl_proforma_items', taxTable: 'tbl_proforma_tax_details', itemIdColumn: 'proforma_item_id',
+            hasPayment: false
+        });
+
         await client.query('COMMIT');
 
         return res.status(200).json({
             success: true,
             message: 'Proforma Item Deleted',
+            Proformas: header,
             itemsDetails: itemsResult.result,
             taxDetails: taxResult.result
         });
@@ -548,7 +593,7 @@ export async function changeStatus(req, res) {
     try {
         await client.query("BEGIN");
 
-        const allowedStatuses = ["draft", "sent", "viewed", "accepted", "rejected", "expired", "revised"];
+        const allowedStatuses = ["draft", "sent", "viewed", "accepted", "rejected", "expired", "revised", "converted"];
         if (!allowedStatuses.includes(status)) {
             await client.query("ROLLBACK");
             return res.status(400).json({ success: false, message: `Invalid proforma status: ${status}` });

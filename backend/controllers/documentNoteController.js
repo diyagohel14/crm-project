@@ -15,6 +15,16 @@ function badRequest(message) {
     return Object.assign(new Error(message), { status: 400 });
 }
 
+// Source invoices in these statuses cannot carry a credit/debit note.
+export const NON_NOTABLE_SOURCE_STATUSES = ["draft", "cancelled"];
+
+export function assertSourceNotable(source, label = "Note") {
+    const status = String(source?.status || "").toLowerCase();
+    if (NON_NOTABLE_SOURCE_STATUSES.includes(status)) {
+        throw badRequest(`${label} cannot be raised against a source document in '${status}' status`);
+    }
+}
+
 function itemSourceId(item, sourceItemId) {
     return item?.[sourceItemId] ?? item?.source_item_id;
 }
@@ -57,12 +67,13 @@ export function createDocumentNoteController({
     async function validateSource(client, payload, companyId) {
         if (!payload[sourceIdColumn]) throw badRequest(`${sourceIdColumn} is required`);
         const sourceResult = await client.query(
-            `SELECT ${sourceIdColumn}, party_id, total_amount FROM ${sourceTable}
+            `SELECT ${sourceIdColumn}, party_id, total_amount, status FROM ${sourceTable}
              WHERE ${sourceIdColumn} = $1 AND company_id = $2 AND is_deleted = FALSE FOR SHARE`,
             [payload[sourceIdColumn], companyId]
         );
         const source = sourceResult.rows[0];
         if (!source) throw Object.assign(new Error(`${label} source document not found`), { status: 404 });
+        assertSourceNotable(source, label);
         if (payload.party_id && Number(payload.party_id) !== Number(source.party_id)) {
             throw badRequest("party_id must match the source document party");
         }
@@ -427,8 +438,12 @@ export function createDocumentNoteController({
             if (!note) { await client.query("ROLLBACK"); return res.status(404).json({ error: `${label} not found` }); }
             if (!STATUS_TRANSITIONS[note.status]?.includes(status)) throw badRequest(`${label} status cannot change from '${note.status}' to '${status}'`);
             if (status === "issued") {
-                const sourceResult = await client.query(`SELECT ${sourceIdColumn}, total_amount FROM ${sourceTable} WHERE ${sourceIdColumn}=$1 AND company_id=$2 AND is_deleted=FALSE FOR SHARE`, [note[sourceIdColumn], companyId]);
-                await ensureWithinSourceLimit(client, sourceResult.rows[0], companyId, noteId, note.total_amount);
+                // FOR UPDATE serializes concurrent issues against the same source so the over-credit check holds.
+                const sourceResult = await client.query(`SELECT ${sourceIdColumn}, total_amount, status FROM ${sourceTable} WHERE ${sourceIdColumn}=$1 AND company_id=$2 AND is_deleted=FALSE FOR UPDATE`, [note[sourceIdColumn], companyId]);
+                const source = sourceResult.rows[0];
+                if (!source) throw badRequest(`${label} source document not found`);
+                assertSourceNotable(source, label);
+                await ensureWithinSourceLimit(client, source, companyId, noteId, note.total_amount);
             }
             const result = await client.query(`UPDATE ${table} SET status=$1, updated_at=CURRENT_TIMESTAMP WHERE ${noteIdColumn}=$2 AND company_id=$3 AND is_deleted=FALSE RETURNING *`, [status, noteId, companyId]);
             await logAudit(client, {

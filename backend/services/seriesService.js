@@ -102,4 +102,35 @@ export async function getNextSeries(pool, opts) {
   }
 }
 
-export default { getNextSeries };
+/**
+ * Reserves `count` consecutive series values in one go (bulk imports), formatted
+ * exactly like getNextSeries. Must run inside the caller's transaction (opts.client),
+ * so a rolled-back import gives every number back.
+ *
+ * @returns {Promise<string[]>}
+ */
+export async function getNextSeriesBatch(pool, opts, count) {
+  if (!opts?.client) throw new Error('getNextSeriesBatch requires opts.client (an open transaction)');
+  if (!Number.isInteger(count) || count < 1) return [];
+
+  // The first number goes through getNextSeries: it locks the series row (FOR UPDATE)
+  // and creates the series when the company has none yet.
+  const first = await getNextSeries(pool, opts);
+  const { rows } = await opts.client.query(
+    `UPDATE document_series SET current_number = current_number + $1 WHERE sequence_id = $2
+     RETURNING prefix, postfix, padding_length`,
+    [count - 1, first.sequenceId]
+  );
+  const row = rows[0] ?? {};
+  const pad = row.padding_length ?? opts.paddingLength ?? 5;
+  const prefix = opts.prefix ?? row.prefix ?? '';
+  const postfix = opts.postfix ?? row.postfix ?? '';
+
+  const series = [];
+  for (let i = 0; i < count; i++) {
+    series.push(`${prefix}${String(Number(first.number) + i).padStart(pad, '0')}${postfix}`);
+  }
+  return series;
+}
+
+export default { getNextSeries, getNextSeriesBatch };

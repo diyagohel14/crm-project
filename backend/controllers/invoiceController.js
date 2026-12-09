@@ -5,7 +5,7 @@ import { getNextSeries } from "../services/seriesService.js"
 import { DOCUMENT_TYPES } from "../constants/documentTypes.js";
 import { getRequestInfo } from "../utils/crypto.js";
 import { logAudit } from "../services/authService.js";
-import { deleteModule, priceCalculationFromDatabase, num } from "../services/commonService.js"
+import { deleteModule, priceCalculationFromDatabase, num, recomputeStoredDocumentTotals } from "../services/commonService.js"
 
 export function resolveInvoiceItemLink(insertedItemIds = [], taxDetail = {}) {
     if (!Array.isArray(insertedItemIds)) return null;
@@ -170,7 +170,7 @@ export async function createSalesInvoice(req, res) {
             priced.balance_due,
             payload.terms_conditions || null,
             payload.notes || null,
-            payload.status || 'draft',
+            'draft', // status only moves through changeStatus
             userId,
             companyId
         ];
@@ -291,7 +291,7 @@ export async function updateSalesInvoice(req, res) {
             billing_address_id = $7, shipping_address_id = $8, payment_term_id = $9, currency_id = $10,
             subtotal_amount = $11, discount_value = $12, total_tax_amount = $13,
             shipping_charges = $14, round_off = $15, total_amount = $16, paid_amount = $17, balance_due = $18,
-            terms_conditions = $19, notes = $20, status = $21, updated_at = CURRENT_TIMESTAMP
+            terms_conditions = $19, notes = $20, updated_at = CURRENT_TIMESTAMP, status = $21
             WHERE invoice_id = $22 AND is_deleted = FALSE AND company_id = $23
             RETURNING *`;
 
@@ -474,6 +474,20 @@ export async function deleteSalesInvoice(req, res) {
     try {
         await client.query('BEGIN');
 
+        const headerQuery = await client.query(
+            `SELECT status FROM tbl_invoice
+             WHERE invoice_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [invoiceId, companyId]
+        );
+        if (headerQuery.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Invoice not found" });
+        }
+        if (headerQuery.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Invoice cannot be deleted because the invoice status is '${headerQuery.rows[0].status}'; only draft documents can be changed` });
+        }
+
         const result = await deleteModule(client, 'tbl_invoice', 'invoice_id', invoiceId, { company_id: companyId });
         if (result.result.length === 0) {
             await client.query('ROLLBACK');
@@ -527,6 +541,29 @@ export async function deleteSalesInvoiceItems(req, res) {
     try {
         await client.query('BEGIN');
 
+        const headerQuery = await client.query(
+            `SELECT status FROM tbl_invoice
+             WHERE invoice_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [invoiceId, companyId]
+        );
+        if (headerQuery.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Invoice not found" });
+        }
+        if (headerQuery.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Invoice items cannot be deleted because the invoice status is '${headerQuery.rows[0].status}'; only draft documents can be changed` });
+        }
+        const otherItems = await client.query(
+            `SELECT 1 FROM tbl_invoice_items
+             WHERE invoice_id = $1 AND company_id = $2 AND is_deleted = FALSE AND invoice_item_id <> $3 LIMIT 1`,
+            [invoiceId, companyId, invoiceItemId]
+        );
+        if (otherItems.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: "This invoice needs at least one item; delete the invoice instead" });
+        }
+
         const itemsResult = await deleteModule(client, 'tbl_invoice_items', 'invoice_item_id', invoiceItemId, { invoice_id: invoiceId, company_id: companyId });
 
         if (itemsResult.result.length === 0) {
@@ -536,11 +573,19 @@ export async function deleteSalesInvoiceItems(req, res) {
 
         const taxResult = await deleteModule(client, 'tbl_invoice_tax_details', 'invoice_item_id', invoiceItemId, { invoice_id: invoiceId });
 
+        // Keep the header totals in step with the remaining lines and document-level taxes.
+        const header = await recomputeStoredDocumentTotals(client, {
+            headerTable: 'tbl_invoice', headerIdColumn: 'invoice_id', headerId: invoiceId, companyId,
+            itemsTable: 'tbl_invoice_items', taxTable: 'tbl_invoice_tax_details', itemIdColumn: 'invoice_item_id',
+            hasPayment: true
+        });
+
         await client.query('COMMIT');
 
         return res.status(200).json({
             success: true,
             message: 'Sales Invoice Item Deleted',
+            Invoices: header,
             itemsDetails: itemsResult.result,
             taxDetails: taxResult.result
         });

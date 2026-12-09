@@ -5,7 +5,7 @@ import { getNextSeries } from "../services/seriesService.js"
 import { DOCUMENT_TYPES } from "../constants/documentTypes.js";
 import { getRequestInfo } from "../utils/crypto.js";
 import { logAudit } from "../services/authService.js";
-import { deleteModule, priceCalculationFromDatabase, num } from "../services/commonService.js"
+import { deleteModule, priceCalculationFromDatabase, num, recomputeStoredDocumentTotals } from "../services/commonService.js"
 
 export function resolveSalesOrderItemLink(insertedItemIds = [], taxDetail = {}) {
     if (!Array.isArray(insertedItemIds)) return null;
@@ -41,22 +41,39 @@ async function priceItems(client, itemsDetails, payload) {
 
 
 /// status update flow
-// A sales order may only point at a real quotation of the same company and customer.
+// A sales order may only point at a real, accepted quotation of the same company and
+// customer, and a quotation feeds at most one live (not cancelled/rejected) sales order.
 // Fills quotation_no from the quotation so the two never disagree.
-async function resolveQuotationLink(client, companyId, payload) {
+// Returns null when fine, else { status, error } for the caller to send.
+async function resolveQuotationLink(client, companyId, payload, excludeSalesOrderId = null) {
     if (payload.quotation_id === undefined || payload.quotation_id === null || payload.quotation_id === "") {
         payload.quotation_id = null;
         return null;
     }
     const quotationId = Number(payload.quotation_id);
-    if (!Number.isInteger(quotationId) || quotationId <= 0) return "quotation_id must be a positive integer";
+    if (!Number.isInteger(quotationId) || quotationId <= 0) return { status: 400, error: "quotation_id must be a positive integer" };
+    // Lock the quotation so two sales orders cannot be created from it concurrently.
     const q = await client.query(
-        `SELECT quotation_id, quotation_no, party_id FROM tbl_quotation
-          WHERE quotation_id = $1 AND company_id = $2 AND is_deleted = FALSE`,
+        `SELECT quotation_id, quotation_no, party_id, status FROM tbl_quotation
+          WHERE quotation_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
         [quotationId, companyId]
     );
-    if (q.rows.length === 0) return "quotation_id does not match an existing quotation";
-    if (Number(q.rows[0].party_id) !== Number(payload.party_id)) return "The quotation belongs to a different customer than this sales order";
+    if (q.rows.length === 0) return { status: 400, error: "quotation_id does not match an existing quotation" };
+    if (Number(q.rows[0].party_id) !== Number(payload.party_id)) return { status: 400, error: "The quotation belongs to a different customer than this sales order" };
+    if (q.rows[0].status !== 'accepted') {
+        return { status: 400, error: `A sales order can only be created from an accepted quotation; this quotation is '${q.rows[0].status}'` };
+    }
+    const existing = await client.query(
+        `SELECT sales_order_no FROM tbl_sales_order
+          WHERE quotation_id = $1 AND company_id = $2 AND is_deleted = FALSE
+            AND status NOT IN ('cancelled', 'rejected')
+            AND ($3::int IS NULL OR sales_order_id <> $3::int)
+          LIMIT 1`,
+        [quotationId, companyId, excludeSalesOrderId === null ? null : Number(excludeSalesOrderId)]
+    );
+    if (existing.rows.length) {
+        return { status: 409, error: `This quotation is already used by sales order ${existing.rows[0].sales_order_no}` };
+    }
     payload.quotation_id = quotationId;
     payload.quotation_no = q.rows[0].quotation_no;
     return null;
@@ -163,7 +180,7 @@ export async function createSalesOrder(req, res) {
         const quotationProblem = await resolveQuotationLink(client, companyId, payload);
         if (quotationProblem) {
             await client.query('ROLLBACK');
-            return res.status(400).json({ success: false, error: quotationProblem });
+            return res.status(quotationProblem.status).json({ success: false, error: quotationProblem.error });
         }
 
         const seriesResult = await getNextSeries(companyPool, {
@@ -208,7 +225,7 @@ export async function createSalesOrder(req, res) {
             priced.balance_due,
             payload.terms_conditions || null,
             payload.notes || null,
-            payload.status || 'draft',
+            'draft', // status only moves through changeStatus
             userId,
             companyId
         ];
@@ -324,10 +341,10 @@ export async function updateSalesOrder(req, res) {
             return res.status(400).json({ success: false, message: `Sales Order cannot be updated because its status is '${sales_order.status}'` });
         }
 
-        const quotationProblem = await resolveQuotationLink(client, companyId, payload);
+        const quotationProblem = await resolveQuotationLink(client, companyId, payload, salesOrderId);
         if (quotationProblem) {
             await client.query('ROLLBACK');
-            return res.status(400).json({ success: false, error: quotationProblem });
+            return res.status(quotationProblem.status).json({ success: false, error: quotationProblem.error });
         }
 
         const updateSalesOrderSql = `UPDATE tbl_sales_order SET
@@ -519,6 +536,20 @@ export async function deleteSalesOrder(req, res) {
     try {
         await client.query('BEGIN');
 
+        const headerQuery = await client.query(
+            `SELECT status FROM tbl_sales_order
+             WHERE sales_order_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [salesOrderId, companyId]
+        );
+        if (headerQuery.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Sales Order not found" });
+        }
+        if (headerQuery.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Sales Order cannot be deleted because the sales order status is '${headerQuery.rows[0].status}'; only draft documents can be changed` });
+        }
+
         const result = await deleteModule(client, 'tbl_sales_order', 'sales_order_id', salesOrderId, { company_id: companyId });
         if (result.result.length === 0) {
             await client.query('ROLLBACK');
@@ -570,6 +601,29 @@ export async function deleteSalesOrderItems(req, res) {
     try {
         await client.query('BEGIN');
 
+        const headerQuery = await client.query(
+            `SELECT status FROM tbl_sales_order
+             WHERE sales_order_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [salesOrderId, companyId]
+        );
+        if (headerQuery.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Sales Order not found" });
+        }
+        if (headerQuery.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Sales Order items cannot be deleted because the sales order status is '${headerQuery.rows[0].status}'; only draft documents can be changed` });
+        }
+        const otherItems = await client.query(
+            `SELECT 1 FROM tbl_sales_order_items
+             WHERE sales_order_id = $1 AND company_id = $2 AND is_deleted = FALSE AND sales_order_item_id <> $3 LIMIT 1`,
+            [salesOrderId, companyId, salesOrderItemId]
+        );
+        if (otherItems.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: "This sales order needs at least one item; delete the sales order instead" });
+        }
+
         const itemsResult = await deleteModule(client, 'tbl_sales_order_items', 'sales_order_item_id', salesOrderItemId, { sales_order_id: salesOrderId, company_id: companyId });
 
         if (itemsResult.result.length === 0) {
@@ -579,11 +633,19 @@ export async function deleteSalesOrderItems(req, res) {
 
         const taxResult = await deleteModule(client, 'tbl_sales_order_tax_details', 'sales_order_item_id', salesOrderItemId, { sales_order_id: salesOrderId });
 
+        // Keep the header totals in step with the remaining lines and document-level taxes.
+        const header = await recomputeStoredDocumentTotals(client, {
+            headerTable: 'tbl_sales_order', headerIdColumn: 'sales_order_id', headerId: salesOrderId, companyId,
+            itemsTable: 'tbl_sales_order_items', taxTable: 'tbl_sales_order_tax_details', itemIdColumn: 'sales_order_item_id',
+            hasPayment: true
+        });
+
         await client.query('COMMIT');
 
         return res.status(200).json({
             success: true,
             message: 'Sales Order Item Deleted',
+            SalesOrders: header,
             itemsDetails: itemsResult.result,
             taxDetails: taxResult.result
         });

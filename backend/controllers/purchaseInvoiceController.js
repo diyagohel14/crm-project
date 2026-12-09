@@ -169,7 +169,7 @@ export async function createPurchaseInvoice(req, res) {
             priced.balance_due,
             payload.terms_conditions || null,
             payload.notes || null,
-            payload.status || 'draft',
+            'draft', // status only changes through changeStatus
             payload.project_id || null,
             userId,
             companyId
@@ -316,7 +316,7 @@ export async function updatePurchaseInvoice(req, res) {
             priced.balance_due,
             payload.terms_conditions || null,
             payload.notes || null,
-            payload.status || 'draft',
+            invoice.status, // keep current status; changes only via changeStatus
             payload.project_id || null,
             invoiceId,
             companyId
@@ -474,6 +474,20 @@ export async function deletePurchaseInvoice(req, res) {
     try {
         await client.query('BEGIN');
 
+        const header = await client.query(
+            `SELECT status FROM tbl_purchase_invoices
+             WHERE purchase_invoice_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [invoiceId, companyId]
+        );
+        if (header.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Purchase Invoice not found" });
+        }
+        if (header.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Purchase Invoice cannot be deleted because its status is '${header.rows[0].status}'` });
+        }
+
         const result = await deleteModule(client, 'tbl_purchase_invoices', 'purchase_invoice_id', invoiceId, { company_id: companyId });
         if (result.result.length === 0) {
             await client.query('ROLLBACK');
@@ -524,6 +538,20 @@ export async function deletePurchaseInvoiceItems(req, res) {
     const client = await companyPool.connect();
     try {
         await client.query('BEGIN');
+
+        const header = await client.query(
+            `SELECT status FROM tbl_purchase_invoices
+             WHERE purchase_invoice_id = $1 AND company_id = $2 AND is_deleted = FALSE FOR UPDATE`,
+            [invoiceId, companyId]
+        );
+        if (header.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ success: false, error: "Purchase Invoice not found" });
+        }
+        if (header.rows[0].status !== 'draft') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ success: false, error: `Purchase Invoice items cannot be deleted because its status is '${header.rows[0].status}'` });
+        }
 
         const itemsResult = await deleteModule(client, 'tbl_purchase_invoice_items', 'purchase_invoice_item_id', invoiceItemId, { purchase_invoice_id: invoiceId, company_id: companyId });
 

@@ -340,6 +340,26 @@ export async function deleteCompany(req, res) {
   }
 }
 
+export async function activateCompany(req, res) {
+  try {
+    const { companyId } = req.params;
+
+    const result = await adminPool.query(`SELECT company_id FROM companies WHERE company_id = $1 AND is_deleted = TRUE`, [companyId]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Company not found or not activated" });
+    }
+
+    await adminPool.query(`UPDATE global_users SET is_deleted = FALSE, status = 'active' WHERE company_id = $1`, [companyId]);
+    await adminPool.query(`UPDATE companies SET is_deleted = FALSE, status = 'active', updated_at = NOW() WHERE company_id = $1`, [companyId]);
+
+    return res.status(200).json({ message: "Company reactivated successfully." });
+
+  } catch (err) {
+    console.error("[activateCompany]", err);
+    return res.status(500).json({ error: "Failed to activate company", detail: err.message });
+  }
+}
+
 /**
  * Permanently and irreversibly drops a company's physical database.
  * Only allowed on a company that has ALREADY been soft-deleted via
